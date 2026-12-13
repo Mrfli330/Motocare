@@ -1,0 +1,1018 @@
+﻿===== LOGIN SCREEN =====
+
+import "package:motocare/features/owner/dashboard/owner_dashboard_screen.dart";
+import "package:motocare/features/user/dashboard/user_dashboard_screen.dart";
+import "package:flutter/foundation.dart";
+import "package:motocare/services/unified_auth_service.dart";
+import "package:motocare/services/mode_service.dart";
+import "package:flutter/material.dart";
+import "package:flutter/services.dart";
+import "package:motocare/data/models/user_model.dart";
+import "package:motocare/services/auth_service.dart";
+import "package:motocare/features/auth/screens/register_screen.dart";
+import "package:motocare/features/auth/screens/splash_screen.dart";
+import "package:motocare/features/auth/screens/forgot_password_screen.dart";
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+
+  final AuthService _authService = AuthService();
+  final UnifiedAuthService _unifiedAuth = UnifiedAuthService.instance;
+  final ModeService _modeService = ModeService.instance;
+
+  bool _isLoading = false;
+  bool _obscurePassword = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _seedAndCheckSession();
+  }
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _seedAndCheckSession() async {
+    try {
+      if (kDebugMode) {
+        await _authService.seedDefaultOwnerAndUser();
+      }
+
+      if (!mounted) return;
+
+      final hasSession = await _modeService.hasActiveSession();
+
+      if (!mounted) return;
+
+      if (hasSession) {
+        final user = await _unifiedAuth.restoreSession();
+
+        if (!mounted) return;
+
+        if (!user.success || user.user == null) {
+          return;
+        }
+
+        final restoredUser = user.user!;
+        final activeMode = await _modeService.getActiveMode();
+
+        if (!mounted) return;
+
+        if (activeMode != null) {
+          _navigateToDashboard(restoredUser, activeMode);
+        } else {
+          _navigateToCombinedSplash(restoredUser);
+        }
+      }
+    } catch (_) {
+      // Database atau layanan autentikasi mungkin belum tersedia.
+    }
+  }
+
+  /// Mengarahkan pengguna ke halaman gabungan Splash Screen + Pemilihan Mode.
+  void _navigateToCombinedSplash(UserModel user) {
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SplashScreen(pendingUser: user),
+      ),
+    );
+  }
+
+  /// Mengarahkan pengguna langsung ke dashboard berdasarkan mode aktif.
+  void _navigateToDashboard(UserModel user, String activeMode) {
+    final Widget dest = activeMode == "owner"
+        ? OwnerDashboardScreen(owner: user)
+        : UserDashboardScreen(user: user);
+
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => dest),
+      (route) => false,
+    );
+  }
+
+  Future<void> _login() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() => _isLoading = true);
+
+    try {
+      final result = await _unifiedAuth.login(
+        email: _emailController.text.trim(),
+        password: _passwordController.text,
+      );
+
+      if (!mounted) return;
+
+      if (result.success && result.user != null) {
+        final user = result.user!;
+
+        ScaffoldMessenger.of(context).clearSnackBars();
+
+        // Simpan sesi login.
+        await _modeService.saveLoginSession(user);
+
+        if (!mounted) return;
+
+        final newCode = user.recoveryCode;
+
+        if (newCode != null && newCode.isNotEmpty) {
+          await _showNewRecoveryCodeDialog(newCode);
+
+          if (!mounted) return;
+        }
+
+        // Tentukan role pengguna.
+        final hasUser = user.roles.contains("user");
+        final hasOwner = user.roles.contains("owner");
+
+        if (hasUser && hasOwner) {
+          // Akun dengan dua role menuju halaman pemilihan mode.
+          if (!mounted) return;
+
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(
+              builder: (_) => SplashScreen(pendingUser: user),
+            ),
+            (route) => false,
+          );
+        } else if (hasOwner) {
+          // Akun owner langsung menuju dashboard owner.
+          await _modeService.setActiveMode("owner");
+
+          if (!mounted) return;
+
+          _navigateToDashboard(user, "owner");
+        } else {
+          // Akun user menuju halaman gabungan Splash + Pemilihan Mode.
+          if (!mounted) return;
+
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(
+              builder: (_) => SplashScreen(pendingUser: user),
+            ),
+            (route) => false,
+          );
+        }
+      } else {
+        ScaffoldMessenger.of(context).clearSnackBars();
+
+        final msg = result.message ?? "Login gagal.";
+
+        if (msg.contains("belum memiliki akun")) {
+          final bottomInset = MediaQuery.of(context).viewPadding.bottom;
+
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              margin: EdgeInsets.only(
+                left: 16,
+                right: 16,
+                bottom: bottomInset + 16,
+              ),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 12,
+              ),
+              content: Text(msg),
+              backgroundColor: Colors.orange.shade800,
+              duration: const Duration(seconds: 4),
+              action: SnackBarAction(
+                label: "Daftar Sekarang",
+                textColor: Colors.white,
+                onPressed: () {
+                  ScaffoldMessenger.of(context).clearSnackBars();
+
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const RegisterScreen(),
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(msg),
+              backgroundColor: Colors.redAccent,
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).clearSnackBars();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Error: $e")),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  void _goToForgotPassword() {
+    ScaffoldMessenger.of(context).clearSnackBars();
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const ForgotPasswordScreen(),
+      ),
+    );
+  }
+
+  /// Dialog recovery code untuk akun yang baru memperoleh kode pemulihan.
+  Future<void> _showNewRecoveryCodeDialog(String recoveryCode) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Recovery Code Baru"),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              "Akun Anda belum memiliki kode pemulihan. "
+              "Kode baru telah dibuat. "
+              "PENTING: Simpan kode ini untuk reset password "
+              "jika Anda lupa:",
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.blue.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.blue.shade200),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SelectableText(
+                    recoveryCode,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2,
+                      color: Color(0xFF1E3A8A),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.copy, size: 20),
+                    onPressed: () {
+                      Clipboard.setData(
+                        ClipboardData(text: recoveryCode),
+                      );
+
+                      if (ctx.mounted) {
+                        ScaffoldMessenger.of(ctx).showSnackBar(
+                          const SnackBar(
+                            content: Text("Kode disalin ke clipboard"),
+                            duration: Duration(seconds: 1),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              "Kode hanya ditampilkan sekali. "
+              "Catat atau screenshot di tempat aman.",
+              style: TextStyle(
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+                color: Colors.redAccent,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text("Saya Sudah Simpan"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24.0),
+            child: Form(
+              key: _formKey,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Icon(
+                    Icons.motorcycle,
+                    size: 80,
+                    color: Color(0xFF1E3A8A),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    "MotoCare",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF1E3A8A),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    "Perawatan & Manajemen Bengkel",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Colors.grey,
+                    ),
+                  ),
+                  const SizedBox(height: 32),
+                  TextFormField(
+                    controller: _emailController,
+                    style: const TextStyle(
+                      color: Color(0xFF1E293B),
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: "Email",
+                      prefixIcon: Icon(Icons.email),
+                    ),
+                    keyboardType: TextInputType.emailAddress,
+                    validator: (val) {
+                      final trimmed = val?.trim() ?? '';
+
+                      if (trimmed.isEmpty) {
+                        return "Masukkan email";
+                      }
+
+                      final emailRegex = RegExp(
+                        r'^[\w\-\.]+@([\w\-]+\.)+[\w\-]{2,}$',
+                      );
+
+                      if (!emailRegex.hasMatch(trimmed)) {
+                        return "Format email tidak valid";
+                      }
+
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _passwordController,
+                    style: const TextStyle(
+                      color: Color(0xFF1E293B),
+                    ),
+                    decoration: InputDecoration(
+                      labelText: "Password",
+                      prefixIcon: const Icon(Icons.lock),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility
+                              : Icons.visibility_off,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _obscurePassword = !_obscurePassword;
+                          });
+                        },
+                      ),
+                    ),
+                    obscureText: _obscurePassword,
+                    validator: (val) =>
+                        val == null || val.length < 6
+                            ? "Password minimal 6 karakter"
+                            : null,
+                  ),
+                  const SizedBox(height: 24),
+                  ElevatedButton(
+                    onPressed: _isLoading ? null : _login,
+                    child: _isLoading
+                        ? const CircularProgressIndicator(
+                            color: Colors.white,
+                          )
+                        : const Text(
+                            "Login",
+                            style: TextStyle(fontSize: 16),
+                          ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: _goToForgotPassword,
+                    child: const Text("Lupa Password?"),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text("Belum punya akun? "),
+                      TextButton(
+                        onPressed: () {
+                          ScaffoldMessenger.of(context).clearSnackBars();
+
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const RegisterScreen(),
+                            ),
+                          );
+                        },
+                        child: const Text("Daftar"),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  // Kredensial demo tidak ditampilkan kepada pengguna.
+                  // Akun demo tetap tersedia melalui AuthService
+                  // untuk keperluan development.
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+===== SPLASH SCREEN =====
+import 'package:flutter/material.dart';
+import 'package:motocare/data/models/user_model.dart';
+import 'package:motocare/features/auth/screens/login_screen.dart';
+import 'package:motocare/features/owner/dashboard/owner_dashboard_screen.dart';
+import 'package:motocare/features/user/dashboard/user_dashboard_screen.dart';
+import 'package:motocare/services/mode_service.dart';
+import 'package:motocare/services/unified_auth_service.dart';
+
+class SplashScreen extends StatefulWidget {
+  /// Bila diisi, halaman langsung menampilkan bagian pemilihan mode untuk
+  /// user tersebut tanpa perlu restore session (dipakai setelah login
+  /// berhasil agar user selalu memilih mode pada halaman gabungan ini).
+  final UserModel? pendingUser;
+
+  const SplashScreen({super.key, this.pendingUser});
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> {
+  final UnifiedAuthService _auth = UnifiedAuthService.instance;
+  final ModeService _modeService = ModeService.instance;
+
+  bool _ready = false;
+  bool _selectingMode = false;
+  String? _activeMode;
+  UserModel? _user;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.pendingUser != null) {
+      _user = widget.pendingUser;
+      // Akunting mode tersimpan bila ada; jika tidak, turunkan dari role.
+      final roles = _user!.roles;
+      _modeService
+          .getActiveMode()
+          .then((saved) {
+            if (!mounted) return;
+            if (saved != null && saved.isNotEmpty) {
+              _activeMode = saved;
+            } else if (roles.contains('owner') && !roles.contains('user')) {
+              _activeMode = 'owner';
+            } else if (roles.contains('user') && !roles.contains('owner')) {
+              _activeMode = 'user';
+            } else {
+              _activeMode = null;
+            }
+            setState(() => _ready = true);
+          })
+          .catchError((_) {
+            if (!mounted) return;
+            _activeMode = null;
+            setState(() => _ready = true);
+          });
+    } else {
+      _restoreSession();
+    }
+  }
+
+  Future<void> _restoreSession() async {
+    debugPrint('SPLASH: restoreSession start');
+    try {
+      final result = await _auth.restoreSession();
+      debugPrint('SPLASH: restoreSession result success=${result.success} user=${result.user != null} online=${result.online}');
+
+      if (!mounted) return;
+
+      if (result.success && result.user != null) {
+        _user = result.user;
+        final roles = result.user?.roles ?? const <String>['user'];
+
+        // Mode aktif tersimpan lokal; bila belum ada, turunkan dari role online.
+        final savedMode = await _modeService.getActiveMode();
+        if (savedMode != null && savedMode.isNotEmpty) {
+          _activeMode = savedMode;
+        } else if (roles.contains('owner') && !roles.contains('user')) {
+          _activeMode = 'owner';
+        } else if (roles.contains('user') && !roles.contains('owner')) {
+          _activeMode = 'user';
+        } else {
+          _activeMode = null; // perlu pemilihan mode manual
+        }
+      } else {
+        _user = null;
+        _activeMode = null;
+      }
+    } catch (e, s) {
+      debugPrint('SPLASH: restoreSession EXCEPTION: $e\n$s');
+      _user = null;
+      _activeMode = null;
+    } finally {
+      if (mounted) setState(() => _ready = true);
+    }
+  }
+
+  void _navigateToLogin() {
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+  }
+
+  /// Set mode yang dipilih lalu langsung ke dashboard yang sesuai.
+  /// Requirement pemilik: Splash + Mode Selection satu halaman â€” tidak ada
+  /// navigasi ke halaman pemilihan mode terpisah.
+  Future<void> _selectMode(String role, UserModel user) async {
+    if (_selectingMode) return;
+    setState(() => _selectingMode = true);
+    try {
+      await _modeService.setActiveMode(role);
+      await _modeService.saveLoginSession(user);
+      if (!mounted) return;
+      _activeMode = role;
+      final Widget dest = role == 'owner'
+          ? OwnerDashboardScreen(owner: user)
+          : UserDashboardScreen(user: user);
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => dest),
+        (route) => false,
+      );
+    } catch (e, s) {
+      debugPrint('SPLASH: selectMode EXCEPTION: $e\n$s');
+      if (mounted) {
+        setState(() => _selectingMode = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal memilih mode: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  void _logout() async {
+    await _modeService.clearSession();
+    await _auth.logout();
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
+  void _navigateToDashboard() {
+    if (_user == null || _activeMode == null) return;
+    final Widget dest = _activeMode == 'owner'
+        ? OwnerDashboardScreen(owner: _user!)
+        : UserDashboardScreen(user: _user!);
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => dest),
+      (route) => false,
+    );
+  }
+
+  /// Section pemilihan mode di halaman yang sama dengan branding splash
+  /// (requirement OWNER-REQ-20261210-01: satu halaman gabungan, bukan
+  /// navigasi ke halaman terpisah).
+  Widget _modeSelectionSection() {
+    final user = _user!;
+    final roles = user.roles;
+    final showUserCard = roles.isEmpty || roles.contains('user');
+    final showOwnerCard = roles.contains('owner');
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Halo, ${user.fullName}',
+          style: const TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+            color: Colors.white,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          user.email,
+          style: const TextStyle(fontSize: 12, color: Colors.white70),
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'Pilih Mode Aplikasi',
+          style: TextStyle(
+            fontSize: 14,
+            color: Colors.white,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 12),
+        // Dua kartu mode User & Owner; hanya menampilkan yang role-nya valid
+        // berdasarkan profil Supabase / roles model.
+        if (showUserCard)
+          _modeCard(
+            title: 'Mode User',
+            subtitle: 'Kelola motor, riwayat servis, pengingat, dan pengeluaran.',
+            icon: Icons.motorcycle,
+            accent: const Color(0xFF3B82F6),
+            selected: _activeMode == 'user',
+            loading: _selectingMode,
+            onTap: () => _selectMode('user', user),
+          ),
+        const SizedBox(height: 10),
+        if (showOwnerCard)
+          _modeCard(
+            title: 'Mode Owner',
+            subtitle: 'Kelola inventaris, stok, transaksi, dan laporan bengkel.',
+            icon: Icons.build,
+            accent: const Color(0xFF93C5FD),
+            selected: _activeMode == 'owner',
+            loading: _selectingMode,
+            onTap: () => _selectMode('owner', user),
+          ),
+        const SizedBox(height: 16),
+        TextButton(
+          onPressed: _selectingMode ? null : _logout,
+          child: const Text(
+            'Keluar',
+            style: TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF1E3A8A),
+      body: SafeArea(
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 96,
+                height: 96,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(24),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.15),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  Icons.motorcycle,
+                  size: 56,
+                  color: Color(0xFF1E3A8A),
+                ),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'MotoCare',
+                style: TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Solusi Mudah untuk Perawatan dan Perbaikan Motor Anda.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: Colors.white70,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 48),
+              if (!_ready)
+                const SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 3,
+                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  ),
+                )
+              else if (_user == null)
+                FilledButton.tonal(
+                  onPressed: _navigateToLogin,
+                  child: const Text('Masuk'),
+                )
+              else if (_activeMode == null)
+                _modeSelectionSection()
+              else
+                FilledButton(
+                  onPressed: _navigateToDashboard,
+                  child: const Text('Lanjutkan'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Kartu pilihan satu mode di halaman gabungan splash + mode selection.
+  Widget _modeCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color accent,
+    required bool selected,
+    required bool loading,
+    required VoidCallback onTap,
+  }) {
+    return Card(
+      color: selected ? accent.withValues(alpha: 0.18) : Colors.white.withValues(alpha: 0.12),
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: loading ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 24,
+                backgroundColor: accent.withValues(alpha: 0.2),
+                child: Icon(icon, color: accent, size: 26),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: selected ? accent : Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: selected ? accent.withValues(alpha: 0.9) : Colors.white70,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, color: accent, size: 24),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+===== ROLE SELECTION SCREEN =====
+import "package:flutter/material.dart";
+import "package:motocare/data/models/user_model.dart";
+import "package:motocare/services/mode_service.dart";
+import "package:motocare/features/user/dashboard/user_dashboard_screen.dart";
+import "package:motocare/features/owner/dashboard/owner_dashboard_screen.dart";
+import "package:motocare/features/auth/screens/login_screen.dart";
+
+/// Halaman pemilihan peran. Akun dua peran memilih; akun satu peran langsung diarahkan.
+class RoleSelectionScreen extends StatefulWidget {
+  final UserModel user;
+  const RoleSelectionScreen({super.key, required this.user});
+
+  @override
+  State<RoleSelectionScreen> createState() => _RoleSelectionScreenState();
+}
+
+class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
+  final ModeService _modeService = ModeService.instance;
+
+  @override
+  void initState() {
+    super.initState();
+  }
+
+  void _goToRole(String role, {bool replace = false}) async {
+    await _modeService.setActiveMode(role);
+    await _modeService.saveLoginSession(widget.user);
+    if (!mounted) return;
+    final Widget dest = role == "owner"
+        ? OwnerDashboardScreen(owner: widget.user)
+        : UserDashboardScreen(user: widget.user);
+    final route = MaterialPageRoute(builder: (_) => dest);
+    if (replace) {
+      Navigator.pushReplacement(context, route);
+    } else {
+      Navigator.pushAndRemoveUntil(context, route, (route) => false);
+    }
+  }
+
+  void _logout() async {
+    await _modeService.clearSession();
+    if (!mounted) return;
+    // Gunakan route eksplisit (bukan named route "/") karena app tidak
+    // mendaftarkan route "/". LoginScreen adalah halaman awal (home).
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Pilih Mode Aplikasi"),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout),
+            onPressed: _logout,
+            tooltip: "Keluar",
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              CircleAvatar(
+                radius: 40,
+                backgroundColor: const Color(0xFF1E3A8A)
+                    .withValues(alpha: 0.12),
+                child: const Icon(
+                  Icons.person,
+                  size: 40,
+                  color: Color(0xFF1E3A8A),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                "Halo, ${widget.user.fullName}",
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1E3A8A),
+                ),
+              ),
+              Text(
+                widget.user.email,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.grey),
+              ),
+              const SizedBox(height: 28),
+              const Text(
+                "Pilih mode aplikasi:",
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 16),
+              _roleCard(
+                role: "user",
+                icon: Icons.motorcycle,
+                color: const Color(0xFF3B82F6),
+                title: "Mode User",
+                subtitle:
+                    "Kelola motor, riwayat servis, pengingat, dan pengeluaran.",
+              ),
+              const SizedBox(height: 12),
+              _roleCard(
+                role: "owner",
+                icon: Icons.build,
+                color: const Color(0xFF1E3A8A),
+                title: "Mode Owner",
+                subtitle:
+                    "Kelola inventaris, stok, transaksi, dan laporan bengkel.",
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _roleCard({
+    required String role,
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String subtitle,
+  }) {
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => _goToRole(role),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 26,
+                backgroundColor: color.withValues(alpha: 0.12),
+                child: Icon(icon, color: color),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: color,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.black87,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, color: color),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

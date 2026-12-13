@@ -1,0 +1,1536 @@
+﻿PEMERIKSAAN FILE MOTocARE
+
+
+========================================
+FILE: lib\features\reports\report_viewer_screen.dart
+========================================
+
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:motocare/data/models/maintenance_record_model.dart';
+import 'package:motocare/data/models/report_model.dart';
+import 'package:motocare/data/models/user_model.dart';
+import 'package:motocare/data/repositories/report_repository.dart';
+import 'package:motocare/features/reports/pdf_service.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:motocare/features/reports/report_options_screen.dart';
+import 'package:motocare/features/reports/word_service.dart';
+import 'package:motocare/features/reports/excel_service.dart';
+import 'package:motocare/features/reports/report_storage.dart';
+import 'package:motocare/features/reports/widgets/pdf_orientation_control.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart';
+
+/// Format ekspor laporan yang dipilih pengguna.
+enum ExportFormat { pdf, docx, xlsx }
+
+/// Layar pratinjau PDF laporan MotoCare.
+class ReportViewerScreen extends StatefulWidget {
+  final UserModel user;
+  final List<MaintenanceRecord> records;
+  final ReportType reportType;
+  final String vehicleName;
+  final String licensePlate;
+  final DateTime? startDate;
+  final DateTime? endDate;
+
+  const ReportViewerScreen({
+    super.key,
+    required this.user,
+    required this.records,
+    required this.reportType,
+    this.vehicleName = '',
+    this.licensePlate = '',
+    this.startDate,
+    this.endDate,
+  });
+
+  @override
+  State<ReportViewerScreen> createState() => _ReportViewerScreenState();
+}
+
+class _ReportViewerScreenState extends State<ReportViewerScreen> {
+  final ReportRepository _reportRepo = ReportRepository();
+  final ReportStorage _storage = ReportStorage.instance;
+
+  bool _isGenerating = false;
+  Uint8List? _pdfBytes;
+  Uint8List? _docxBytes;
+  Uint8List? _xlsxBytes;
+  bool _persisted = false;
+  String? _errorMessage;
+  ExportFormat _selectedFormat = ExportFormat.pdf;
+  PdfOrientation _orientation = PdfOrientation.portrait;
+
+  /// Satu sumber state orientasi. Memperbarui state dan segera membuat ulang
+  /// PDF (bukan hanya ikon): format halaman di `PdfPreview` ikut berubah.
+  void _setOrientation(PdfOrientation o) {
+    if (_orientation == o) return;
+    setState(() => _orientation = o);
+    _generatePdf();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // Auto-generate PDF when screen opens
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _generatePdf();
+    });
+  }
+
+  Future<void> _generatePdf() async {
+    if (widget.records.isEmpty) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Tidak ada data untuk membuat laporan.');
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tidak ada data untuk membuat laporan.'),
+          ),
+        );
+      }
+      return;
+    }
+    setState(() {
+      _isGenerating = true;
+      _errorMessage = null;
+    });
+    try {
+      final PdfService pdfService = PdfService();
+      Uint8List bytes;
+      if (widget.reportType == ReportType.serviceHistory) {
+        bytes = await pdfService.generateServiceHistoryReport(
+          user: widget.user,
+          records: widget.records,
+          vehicleName: widget.vehicleName.isEmpty ? null : widget.vehicleName,
+          licensePlate: widget.licensePlate.isEmpty
+              ? null
+              : widget.licensePlate,
+          startDate: widget.startDate,
+          endDate: widget.endDate,
+          orientation: _orientation,
+        );
+      } else {
+        bytes = await pdfService.generateExpenseReport(
+          user: widget.user,
+          records: widget.records,
+          vehicleName: widget.vehicleName.isEmpty ? null : widget.vehicleName,
+          licensePlate: widget.licensePlate.isEmpty
+              ? null
+              : widget.licensePlate,
+          startDate: widget.startDate,
+          endDate: widget.endDate,
+          orientation: _orientation,
+        );
+      }
+
+      if (bytes.isEmpty) {
+        throw Exception('PDF yang dihasilkan kosong.');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _pdfBytes = bytes;
+        _errorMessage = null;
+      });
+      _saveToHistory(); // Simpan ke riwayat setelah PDF dibuat
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('PDF berhasil dibuat.')));
+    } catch (e) {
+      if (!mounted) return;
+      // Tampilkan error di area preview (bukan hanya snackbar sementara) agar
+      // pengguna tahu generate gagal dan bisa menekan "Coba Lagi".
+      setState(() => _errorMessage = 'Gagal membuat PDF: $e');
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal membuat PDF: $e')));
+    } finally {
+      if (mounted) setState(() => _isGenerating = false);
+    }
+  }
+
+  Future<void> _generateWord() async {
+    if (_docxBytes != null) return;
+    setState(() => _isGenerating = true);
+    try {
+      final templateData = await rootBundle.load('assets/report_template.docx');
+      final WordService wordService = WordService(
+        templateData.buffer.asUint8List(),
+      );
+      Uint8List? bytes;
+      if (widget.reportType == ReportType.serviceHistory) {
+        bytes = await wordService.generateServiceHistoryReport(
+          user: widget.user,
+          records: widget.records,
+          vehicleName: widget.vehicleName.isEmpty ? null : widget.vehicleName,
+          licensePlate: widget.licensePlate.isEmpty
+              ? null
+              : widget.licensePlate,
+          startDate: widget.startDate,
+          endDate: widget.endDate,
+        );
+      } else {
+        bytes = await wordService.generateExpenseReport(
+          user: widget.user,
+          records: widget.records,
+          vehicleName: widget.vehicleName.isEmpty ? null : widget.vehicleName,
+          licensePlate: widget.licensePlate.isEmpty
+              ? null
+              : widget.licensePlate,
+          startDate: widget.startDate,
+          endDate: widget.endDate,
+        );
+      }
+      if (bytes != null) setState(() => _docxBytes = bytes);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Gagal buat DOCX: $e')));
+    } finally {
+      if (mounted) setState(() => _isGenerating = false);
+    }
+  }
+
+  Future<void> _generateExcel() async {
+    if (_xlsxBytes != null) return;
+    setState(() => _isGenerating = true);
+    try {
+      final ExcelService excelService = ExcelService();
+      Uint8List? bytes;
+      if (widget.reportType == ReportType.serviceHistory) {
+        bytes = excelService.generateServiceHistoryReport(
+          user: widget.user,
+          records: widget.records,
+          vehicleName: widget.vehicleName.isEmpty ? null : widget.vehicleName,
+          licensePlate: widget.licensePlate.isEmpty
+              ? null
+              : widget.licensePlate,
+          startDate: widget.startDate,
+          endDate: widget.endDate,
+        );
+      } else {
+        bytes = excelService.generateExpenseReport(
+          user: widget.user,
+          records: widget.records,
+          vehicleName: widget.vehicleName.isEmpty ? null : widget.vehicleName,
+          licensePlate: widget.licensePlate.isEmpty
+              ? null
+              : widget.licensePlate,
+          startDate: widget.startDate,
+          endDate: widget.endDate,
+        );
+      }
+      setState(() => _xlsxBytes = bytes);
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Gagal buat XLSX: $e')));
+    } finally {
+      if (mounted) setState(() => _isGenerating = false);
+    }
+  }
+
+  Future<void> _saveDocx() async {
+    if (_docxBytes == null) await _generateWord();
+    if (!mounted || _docxBytes == null) return;
+    try {
+      final fileName =
+          'motocare_${widget.reportType.label.toLowerCase().replaceAll(' ', '_')}.docx';
+      final String? selectedDirectory = await FilePicker.platform
+          .getDirectoryPath();
+      if (selectedDirectory == null) return;
+      await File('$selectedDirectory/$fileName').writeAsBytes(_docxBytes!);
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('DOCX tersimpan.')));
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Gagal simpan DOCX: $e')));
+    }
+  }
+
+  Future<void> _shareDocx() async {
+    if (_docxBytes == null) await _generateWord();
+    if (!mounted || _docxBytes == null) return;
+    try {
+      final dir = await getTemporaryDirectory();
+      final fileName =
+          'motocare_${widget.reportType.label.toLowerCase().replaceAll(' ', '_')}.docx';
+      final file = await File('${dir.path}/$fileName')
+          .writeAsBytes(_docxBytes!);
+      await Share.shareXFiles([
+        XFile(file.path, name: fileName),
+      ], text: 'Bagikan laporan DOCX');
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Gagal bagikan DOCX: $e')));
+    }
+  }
+
+  Future<void> _saveXlsx() async {
+    if (_xlsxBytes == null) await _generateExcel();
+    if (!mounted || _xlsxBytes == null) return;
+    try {
+      final fileName =
+          'motocare_${widget.reportType.label.toLowerCase().replaceAll(' ', '_')}.xlsx';
+      final String? selectedDirectory = await FilePicker.platform
+          .getDirectoryPath();
+      if (selectedDirectory == null) return;
+      await File('$selectedDirectory/$fileName').writeAsBytes(_xlsxBytes!);
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('XLSX tersimpan.')));
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Gagal simpan XLSX: $e')));
+    }
+  }
+
+  Future<void> _shareXlsx() async {
+    if (_xlsxBytes == null) await _generateExcel();
+    if (!mounted || _xlsxBytes == null) return;
+    try {
+      final dir = await getTemporaryDirectory();
+      final fileName =
+          'motocare_${widget.reportType.label.toLowerCase().replaceAll(' ', '_')}.xlsx';
+      final file = await File('${dir.path}/$fileName')
+          .writeAsBytes(_xlsxBytes!);
+      await Share.shareXFiles([
+        XFile(file.path, name: fileName),
+      ], text: 'Bagikan laporan XLSX');
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Gagal bagikan XLSX: $e')));
+    }
+  }
+
+  /// Membuat ulang file format aktif dari dropdown.
+  Future<void> _generateActiveFormat() async {
+    switch (_selectedFormat) {
+      case ExportFormat.pdf:
+        return _generatePdf();
+      case ExportFormat.docx:
+        return _generateWord();
+      case ExportFormat.xlsx:
+        return _generateExcel();
+    }
+  }
+
+  /// Bytes siap disimpan/bagikan untuk format terpilih; trigger generate bila
+  /// belum ada. Dipakai footer Simpan/Bagikan agar benar-benar mengikuti
+  /// format dari dropdown (bukan hanya label).
+  Future<Uint8List?> _ensureBytes(ExportFormat target) async {
+    switch (target) {
+      case ExportFormat.pdf:
+        if (_pdfBytes == null) await _generatePdf();
+        return _pdfBytes;
+      case ExportFormat.docx:
+        if (_docxBytes == null) await _generateWord();
+        return _docxBytes;
+      case ExportFormat.xlsx:
+        if (_xlsxBytes == null) await _generateExcel();
+        return _xlsxBytes;
+    }
+  }
+
+  /// Simpan sesuai format terpilih.
+  Future<void> _saveSelected() async {
+    final target = _selectedFormat;
+    final bytes = await _ensureBytes(target);
+    if (!mounted) return;
+    if (bytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal membuat file ${_formatLabel(target)}.')),
+      );
+      return;
+    }
+    if (target == ExportFormat.pdf) {
+      // PDF juga tercatat di riwayat; delegasi ke jalur PDF yang sudah ada.
+      await _savePdf();
+    } else if (target == ExportFormat.docx) {
+      await _saveDocx();
+    } else {
+      await _saveXlsx();
+    }
+  }
+
+  /// Bagikan sesuai format terpilih.
+  Future<void> _shareSelected() async {
+    final target = _selectedFormat;
+    final bytes = await _ensureBytes(target);
+    if (!mounted) return;
+    if (bytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal membuat file ${_formatLabel(target)}.')),
+      );
+      return;
+    }
+    if (target == ExportFormat.pdf) {
+      await _sharePdf();
+    } else if (target == ExportFormat.docx) {
+      await _shareDocx();
+    } else {
+      await _shareXlsx();
+    }
+  }
+
+  Future<void> _saveToHistory() async {
+    if (_pdfBytes == null || _persisted) return;
+    try {
+      final fileName = 'report_${DateTime.now().millisecondsSinceEpoch}.pdf';
+      final path = await _storage.savePdf(_pdfBytes!, fileName);
+      final report = ReportModel(
+        userId: widget.user.id!,
+        title: '${widget.reportType.label} - ${DateTime.now().year}',
+        reportType: widget.reportType.name,
+        filePath: path,
+        createdAt: DateTime.now().toIso8601String(),
+        startDate: widget.startDate?.toIso8601String(),
+        endDate: widget.endDate?.toIso8601String(),
+      );
+      await _reportRepo.insert(report);
+      if (mounted) setState(() => _persisted = true);
+    } catch (e) {
+      // Abaikan error saat menyimpan ke riwayat.
+    }
+  }
+
+  Future<void> _savePdf() async {
+    await _saveToHistory();
+    if (!mounted) return;
+    if (_pdfBytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Generate laporan terlebih dahulu.')),
+      );
+      return;
+    }
+    try {
+      final fileName =
+          'motocare_${widget.reportType.label.toLowerCase().replaceAll(' ', '_')}.pdf';
+      final String? selectedDirectory = await FilePicker.platform
+          .getDirectoryPath();
+      if (selectedDirectory == null) return; // user cancelled
+      await File('$selectedDirectory/$fileName').writeAsBytes(_pdfBytes!);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('PDF tersimpan di $selectedDirectory/$fileName'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal menyimpan PDF: $e')));
+    }
+  }
+
+  Future<void> _sharePdf() async {
+    if (_pdfBytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Generate laporan terlebih dahulu.')),
+      );
+      return;
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      final fileName =
+          'motocare_${widget.reportType.label.toLowerCase().replaceAll(' ', '_')}.pdf';
+      final file = await File('${dir.path}/$fileName').writeAsBytes(_pdfBytes!);
+      await Share.shareXFiles([
+        XFile(file.path, name: fileName),
+      ], text: 'Bagikan laporan Anda');
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal berbagi PDF: $e')));
+    }
+  }
+
+  /// Area preview PDF. Satu-satunya pemegang [PdfPreview] di layar ini:
+  /// tidak pernah di-destroy saat orientasi berganti (kontrol preview tampil
+  /// overlay progres), sehingga format halaman tak ter-reset. Pemilih
+  /// orientasi di atas ([PdfOrientationSelector]) dan ikon di toolbar
+  /// ([PdfOrientationToolbarButton]) sama-sama membaca `_orientation`.
+  Widget _buildPreviewArea() {
+    if (_errorMessage != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.error, color: Colors.red, size: 48),
+                const SizedBox(height: 12),
+                Text(_errorMessage!, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: _generatePdf,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Coba Lagi'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_pdfBytes == null) {
+      if (_isGenerating) {
+        return const Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 12),
+              Text('Sedang membuat laporan PDF...'),
+            ],
+          ),
+        );
+      }
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.picture_as_pdf, size: 64, color: Colors.grey),
+            SizedBox(height: 12),
+            Text('Preview PDF belum tersedia'),
+          ],
+        ),
+      );
+    }
+
+    return Stack(
+      children: [
+        PdfPreview(
+          // Key per orientasi: state preview (zoom/scroll) direset dan
+          // `initialPageFormat` dipakai saat initState. Tanpa key,
+          // `didUpdateWidget` akan memakai format lama dan halaman tidak
+          // berpindah orientasi.
+          key: ValueKey(_orientation),
+          build: (format) => _pdfBytes!,
+          initialPageFormat: pdfPageFormatFor(_orientation),
+          allowPrinting: true,
+          allowSharing: true,
+          canChangeOrientation: false,
+          canChangePageFormat: false,
+          actions: [
+            PdfOrientationToolbarButton(
+              value: _orientation,
+              onToggle: () {
+                _setOrientation(
+                  _orientation == PdfOrientation.portrait
+                      ? PdfOrientation.landscape
+                      : PdfOrientation.portrait,
+                );
+              },
+            ),
+          ],
+          actionBarTheme: const PdfActionBarTheme(
+            backgroundColor: Color(0xFF1E3A8A),
+            iconColor: Colors.white,
+            actionSpacing: 12,
+            alignment: WrapAlignment.center,
+            runAlignment: WrapAlignment.center,
+            elevation: 2,
+          ),
+          maxPageWidth: 520,
+          // Feedback dari `PdfPreview` (mis. tombol print yang menyesuaikan
+          // format) di-alirkan balik ke sumber state tunggal.
+          onPageFormatChanged: (format) {
+            final newOrientation = pdfOrientationOf(format);
+            if (_orientation != newOrientation) {
+              setState(() => _orientation = newOrientation);
+              _generatePdf();
+            }
+          },
+        ),
+        if (_isGenerating)
+          Container(
+            color: Colors.white.withAlpha(150),
+            child: const Center(child: CircularProgressIndicator()),
+          ),
+      ],
+    );
+  }
+
+  /// Label untuk dropdown format ekspor.
+  String _formatLabel(ExportFormat format) {
+    switch (format) {
+      case ExportFormat.pdf:
+        return 'PDF';
+      case ExportFormat.docx:
+        return 'Word (DOCX)';
+      case ExportFormat.xlsx:
+        return 'Excel (XLSX)';
+    }
+  }
+
+  IconData _formatIcon(ExportFormat format) {
+    switch (format) {
+      case ExportFormat.pdf:
+        return Icons.picture_as_pdf_outlined;
+      case ExportFormat.docx:
+        return Icons.description_outlined;
+      case ExportFormat.xlsx:
+        return Icons.table_chart_outlined;
+    }
+  }
+
+  /// Pilihan satu format ekspor: menentukan format file yang benar-benar
+  /// dihasilkan oleh [Simpan]/[Bagikan], bukan hanya label tombol.
+  Widget _buildExportFormatDropdown() {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<ExportFormat>(
+                initialValue: _selectedFormat,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Format Ekspor',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.file_download_outlined),
+                ),
+                items: ExportFormat.values
+                    .map(
+                      (f) => DropdownMenuItem(
+                        value: f,
+                        child: Row(
+                          children: [
+                            Icon(_formatIcon(f), size: 20),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _formatLabel(f),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => _selectedFormat = value);
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pratinjau Laporan')),
+      // SafeArea + Column: konten bisa di-scroll, tombol aksi tetap di footer
+      // sehingga selalu terlihat dan dapat ditekan pada layar pendek sekalipun.
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final double available = constraints.maxHeight;
+                  final bool compact = available < 640;
+                  final double previewHeight =
+                      (available * (compact ? 0.45 : 0.55)).clamp(220.0, 520.0);
+                  final double padding = compact ? 12.0 : 24.0;
+
+                  return SingleChildScrollView(
+                    padding: EdgeInsets.all(padding),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16.0),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.reportType.label,
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                if (widget.vehicleName.isNotEmpty)
+                                  Text('Kendaraan: ${widget.vehicleName}'),
+                                if (widget.licensePlate.isNotEmpty)
+                                  Text('No. Polisi: ${widget.licensePlate}'),
+                                Text(
+                                  'Jumlah Catatan: ${widget.records.length}',
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        _buildExportFormatDropdown(),
+                        const SizedBox(height: 12),
+                        // Orientasi hanya relevan untuk format PDF.
+                        // Kontrol orientasi hanya relevan untuk format PDF â€”
+                        // disembunyikan saat DOCX/XLSX dipilih.
+                        if (_selectedFormat == ExportFormat.pdf) ...[
+                          PdfOrientationSelector(
+                            value: _orientation,
+                            enabled: !_isGenerating,
+                            onChanged: _setOrientation,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        // Preview PDF: tinggi fleksibel sesuai constraints.
+                        Container(
+                          height: previewHeight,
+                          decoration: BoxDecoration(
+                            color: Colors.grey[200],
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.grey),
+                          ),
+                          child: _buildPreviewArea(),
+                        ),
+                        SizedBox(height: compact ? 16.0 : 24.0),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            // Footer aksi: Simpan/Bagikan selalu terlihat, tidak terpotong.
+            Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border(top: BorderSide(color: Colors.grey.shade300)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      // Tombol Generate membuat ulang file format aktif.
+                      final generateButton = ElevatedButton(
+                        onPressed: _isGenerating ? null : _generateActiveFormat,
+                        child: _isGenerating
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(
+                                'Generate Laporan ${_formatLabel(_selectedFormat)}',
+                              ),
+                      );
+                      final saveButton = OutlinedButton.icon(
+                        onPressed: _isGenerating ? null : _saveSelected,
+                        icon: const Icon(Icons.save),
+                        label: Text('Simpan ${_formatLabel(_selectedFormat)}'),
+                      );
+                      final shareButton = OutlinedButton.icon(
+                        onPressed: _isGenerating ? null : _shareSelected,
+                        icon: const Icon(Icons.share),
+                        label: Text('Bagikan ${_formatLabel(_selectedFormat)}'),
+                      );
+
+                      final bool wide = constraints.maxWidth >= 400;
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: double.infinity,
+                            child: generateButton,
+                          ),
+                          const SizedBox(height: 8),
+                          if (wide)
+                            Row(
+                              children: [
+                                Expanded(child: saveButton),
+                                const SizedBox(width: 8),
+                                Expanded(child: shareButton),
+                              ],
+                            )
+                          else ...[
+                            SizedBox(width: double.infinity, child: saveButton),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: shareButton,
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+========================================
+FILE: lib\features\reports\word_service.dart
+========================================
+
+import 'dart:typed_data';
+
+import 'package:docx_template/docx_template.dart'
+    show
+        DocxTemplate,
+        TagPolicy,
+        Content,
+        TextContent,
+        TableContent,
+        RowContent;
+import 'package:docx_template/src/template.dart' show ImagePolicy;
+import 'package:motocare/core/constants/service_types.dart';
+import 'package:motocare/data/models/maintenance_record_model.dart';
+import 'package:motocare/data/models/user_model.dart';
+import 'package:motocare/logic/maintenance_calculator.dart';
+import 'package:motocare/utils/formatters.dart';
+
+/// Layanan ekspor laporan ke format Word (DOCX).
+class WordService {
+  final Uint8List? _templateBytes;
+
+  WordService(this._templateBytes);
+
+  Future<Uint8List?> generateServiceHistoryReport({
+    required UserModel user,
+    required List<MaintenanceRecord> records,
+    String? vehicleName,
+    String? licensePlate,
+    DateTime? startDate,
+    DateTime? endDate,
+    String? reportTitle,
+    String? notes,
+  }) async {
+    if (_templateBytes == null) return null;
+    final docx = await DocxTemplate.fromBytes(_templateBytes);
+    final filtered = _filterByDate(records, startDate, endDate);
+    final content = Content()
+      ..add(TextContent('docname', reportTitle ?? 'Laporan Riwayat Servis'))
+      ..add(
+        TextContent(
+          'passport',
+          'Pemilik: ${user.fullName} | Kendaraan: '
+              '${vehicleName ?? 'Tidak ada data'} | No. Polisi: '
+              '${licensePlate ?? 'Tidak ada data'} | Periode: '
+              '${_periodLabel(startDate, endDate)}',
+        ),
+      )
+      ..add(
+        TableContent('table', [
+          RowContent()
+            ..add(TextContent('key1', 'Tanggal'))
+            ..add(TextContent('key2', 'Jenis Servis'))
+            ..add(TextContent('key3', 'Odometer'))
+            ..add(TextContent('key4', 'Biaya')),
+          for (final r in filtered)
+            RowContent()
+              ..add(TextContent('key1', Formatters.formatDate(r.serviceDate)))
+              ..add(TextContent('key2', ServiceTypes.canonical(r.serviceType)))
+              ..add(
+                TextContent(
+                  'key3',
+                  r.odometer > 0
+                      ? '${Formatters.formatNumber(r.odometer)} km'
+                      : '-',
+                ),
+              )
+              ..add(TextContent('key4', Formatters.formatCurrency(r.cost))),
+          RowContent()
+            ..add(TextContent('key1', 'TOTAL'))
+            ..add(TextContent('key2', '${filtered.length} catatan'))
+            ..add(TextContent('key3', '-'))
+            ..add(
+              TextContent(
+                'key4',
+                Formatters.formatCurrency(
+                  MaintenanceCalculator.calculateTotal(filtered),
+                ),
+              ),
+            ),
+        ]),
+      );
+
+    if (notes != null && notes.isNotEmpty) {
+      content.add(TextContent('tablelist', notes));
+      content.add(TextContent('plainview', 'Catatan: $notes'));
+    }
+
+    final bytes = await docx.generate(
+      content,
+      tagPolicy: TagPolicy.removeAll,
+      imagePolicy: ImagePolicy.remove,
+    );
+    return bytes == null ? null : Uint8List.fromList(bytes);
+  }
+
+  Future<Uint8List?> generateExpenseReport({
+    required UserModel user,
+    required List<MaintenanceRecord> records,
+    String? vehicleName,
+    String? licensePlate,
+    DateTime? startDate,
+    DateTime? endDate,
+    String? reportTitle,
+    String? notes,
+  }) async {
+    if (_templateBytes == null) return null;
+    final docx = await DocxTemplate.fromBytes(_templateBytes);
+    final filtered = _filterByDate(records, startDate, endDate);
+    final grouped = MaintenanceCalculator.groupByServiceType(filtered);
+    final totalAll = MaintenanceCalculator.calculateTotal(filtered);
+
+    final content = Content()
+      ..add(TextContent('docname', reportTitle ?? 'Laporan Pengeluaran'))
+      ..add(
+        TextContent(
+          'passport',
+          'Pemilik: ${user.fullName} | Kendaraan: '
+              '${vehicleName ?? 'Tidak ada data'} | No. Polisi: '
+              '${licensePlate ?? 'Tidak ada data'} | Periode: '
+              '${_periodLabel(startDate, endDate)}',
+        ),
+      )
+      ..add(
+        TableContent('table', [
+          RowContent()
+            ..add(TextContent('key1', 'Jenis Servis'))
+            ..add(TextContent('key2', 'Jumlah'))
+            ..add(TextContent('key3', 'Total Biaya'))
+            ..add(TextContent('key4', 'Persentase')),
+          for (final entry in grouped.entries)
+            RowContent()
+              ..add(TextContent('key1', entry.key))
+              ..add(
+                TextContent(
+                  'key2',
+                  '${filtered.where((r) => ServiceTypes.canonical(r.serviceType) == entry.key).length} kali',
+                ),
+              )
+              ..add(TextContent('key3', Formatters.formatCurrency(entry.value)))
+              ..add(
+                TextContent(
+                  'key4',
+                  totalAll == 0
+                      ? '0%'
+                      : '${(entry.value / totalAll * 100).toStringAsFixed(1)}%',
+                ),
+              ),
+          RowContent()
+            ..add(TextContent('key1', 'TOTAL'))
+            ..add(TextContent('key2', '${filtered.length} kali'))
+            ..add(TextContent('key3', Formatters.formatCurrency(totalAll)))
+            ..add(TextContent('key4', '100%')),
+        ]),
+      );
+
+    if (notes != null && notes.isNotEmpty) {
+      content.add(TextContent('tablelist', notes));
+      content.add(TextContent('plainview', 'Catatan: $notes'));
+    }
+
+    final bytes = await docx.generate(
+      content,
+      tagPolicy: TagPolicy.removeAll,
+      imagePolicy: ImagePolicy.remove,
+    );
+    return bytes == null ? null : Uint8List.fromList(bytes);
+  }
+
+  String _periodLabel(DateTime? start, DateTime? end) {
+    final s = start != null
+        ? Formatters.formatDate(start.toIso8601String())
+        : 'Semua Waktu';
+    final e = end != null
+        ? Formatters.formatDate(end.toIso8601String())
+        : 'Sekarang';
+    return '$s s/d $e';
+  }
+
+  List<MaintenanceRecord> _filterByDate(
+    List<MaintenanceRecord> records,
+    DateTime? start,
+    DateTime? end,
+  ) {
+    if (start == null && end == null) return records;
+    return records.where((r) {
+      final d = DateTime.tryParse(r.serviceDate);
+      if (d == null) return true;
+      if (start != null && end != null) {
+        return !d.isBefore(start) && !d.isAfter(end);
+      }
+      if (start != null) return !d.isBefore(start);
+      if (end != null) return !d.isAfter(end);
+      return true;
+    }).toList();
+  }
+}
+
+
+========================================
+FILE: lib\utils\formatters.dart
+========================================
+
+import 'package:flutter/services.dart';
+
+class Formatters {
+  static String formatCurrency(int amount) {
+    final formatted = formatNumber(amount);
+    return 'Rp$formatted';
+  }
+
+  static String formatNumber(int number) {
+    if (number == 0) return "0";
+    final str = number.toString();
+    final reg = RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))');
+    return str.replaceAllMapped(reg, (Match m) => '${m[1]}.');
+  }
+
+  /// Alias untuk kompatibilitas dengan kode lama.
+  static String formatNumberWithSeparator(String number) {
+    if (number.isEmpty) return "";
+    final cleaned = number.replaceAll('.', '').replaceAll(',', '');
+    final val = int.tryParse(cleaned) ?? 0;
+    if (cleaned.isEmpty) return "";
+    return formatNumber(val);
+  }
+
+  static int parseNumber(String text) {
+    final cleaned = text.replaceAll('.', '').replaceAll(',', '').trim();
+    return int.tryParse(cleaned) ?? 0;
+  }
+
+  static String formatDate(String isoDate) {
+    try {
+      final parts = isoDate.split('T')[0].split('-');
+      if (parts.length != 3) return isoDate;
+      final year = int.parse(parts[0]);
+      final month = int.parse(parts[1]);
+      final day = int.parse(parts[2]);
+
+      const months = [
+        '',
+        'Januari',
+        'Februari',
+        'Maret',
+        'April',
+        'Mei',
+        'Juni',
+        'Juli',
+        'Agustus',
+        'September',
+        'Oktober',
+        'November',
+        'Desember',
+      ];
+
+      if (month < 1 || month > 12) return isoDate;
+      return '$day ${months[month]} $year';
+    } catch (e) {
+      return isoDate;
+    }
+  }
+}
+
+class ThousandsSeparatorInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    if (newValue.text.isEmpty) {
+      return newValue.copyWith(text: '');
+    }
+
+    final String newText = newValue.text
+        .replaceAll('.', '')
+        .replaceAll(',', '');
+
+    if (int.tryParse(newText) == null) {
+      return oldValue;
+    }
+
+    final val = int.parse(newText);
+    final formatted = Formatters.formatNumber(val);
+
+    // Pertahankan posisi kursor relatif dari kanan
+    final oldSelectionFromEnd = oldValue.text.length - oldValue.selection.end;
+    var newSelectionIndex = formatted.length - oldSelectionFromEnd;
+    if (newSelectionIndex < 0) newSelectionIndex = 0;
+    if (newSelectionIndex > formatted.length)
+      newSelectionIndex = formatted.length;
+
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: newSelectionIndex),
+    );
+  }
+}
+
+
+========================================
+FILE: test\features\reports\workshop_export_formats_test.dart
+========================================
+
+import 'dart:convert';
+import 'dart:io' show File;
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:motocare/data/models/inventory_item_model.dart';
+import 'package:motocare/data/models/stock_transaction_model.dart';
+import 'package:motocare/data/models/user_model.dart';
+import 'package:motocare/features/reports/excel_workshop_service.dart';
+import 'package:motocare/features/reports/pdf_workshop_service.dart';
+import 'package:motocare/features/reports/pdf_service.dart' show PdfOrientation;
+import 'package:motocare/features/reports/period_filter.dart';
+import 'package:motocare/features/reports/workshop_report_data.dart';
+import 'package:motocare/features/reports/word_workshop_service.dart';
+
+/// Parse XLSX bytes: sheetName -> XML + shared strings list.
+class _Xlsx {
+  _Xlsx(this.sheets, this.sharedStrings);
+  final Map<String, String> sheets;
+  final List<String> sharedStrings;
+}
+
+_Xlsx _parseXlsx(Uint8List bytes) {
+  final archive = ZipDecoder().decodeBytes(bytes);
+  final sheets = <String, String>{};
+  String? workbookXml;
+  String? relsXml;
+  String? sharedStringsXml;
+  for (final f in archive.files) {
+    if (f.name == 'xl/workbook.xml') {
+      workbookXml = utf8.decode(f.content as List<int>);
+    } else if (f.name == 'xl/_rels/workbook.xml.rels') {
+      relsXml = utf8.decode(f.content as List<int>);
+    } else if (f.name == 'xl/sharedStrings.xml') {
+      sharedStringsXml = utf8.decode(f.content as List<int>);
+    }
+  }
+  final sharedStrings = <String>[
+    if (sharedStringsXml != null)
+      for (final m in RegExp(
+        r'<si>(.*?)</si>',
+        dotAll: true,
+      ).allMatches(sharedStringsXml))
+        RegExp(
+              r'<t[^>]*>([^<]*)</t>',
+              dotAll: true,
+            ).firstMatch(m.group(1) ?? '')?.group(1) ??
+            '',
+  ];
+  if (workbookXml == null || relsXml == null)
+    return _Xlsx(sheets, sharedStrings);
+  final relIdToTarget = <String, String>{};
+  for (final m in RegExp(
+    r'<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"',
+  ).allMatches(relsXml)) {
+    relIdToTarget[m.group(1)!] = m.group(2)!;
+  }
+  for (final m in RegExp(
+    r'<sheet[^>]*name="([^"]+)"[^>]*r:id="([^"]+)"',
+  ).allMatches(workbookXml)) {
+    final name = m.group(1)!;
+    final rid = m.group(2)!;
+    final target = relIdToTarget[rid];
+    if (target != null) {
+      final path = target.startsWith('xl/') ? target : 'xl/$target';
+      final file = archive.files.firstWhere(
+        (f) => f.name == path,
+        orElse: () => throw StateError('Sheet $path not found'),
+      );
+      sheets[name] = utf8.decode(file.content as List<int>);
+    }
+  }
+  return _Xlsx(sheets, sharedStrings);
+}
+
+/// Ambil nilai sel teks XLSX (shared string / inline / v).
+String? _cellText(_Xlsx xlsx, String sheetName, String cellRef) {
+  final xml = xlsx.sheets[sheetName]!;
+  final cellRe = RegExp('<c r="$cellRef"([^>]*)>(.*?)</c>', dotAll: true);
+  final m = cellRe.firstMatch(xml);
+  if (m == null) return null;
+  final attrs = m.group(1)!;
+  final body = m.group(2)!;
+  if (attrs.contains('t="s"')) {
+    final v = RegExp(r'<v>(\d+)</v>').firstMatch(body);
+    if (v == null) return null;
+    final idx = int.parse(v.group(1)!);
+    return idx < xlsx.sharedStrings.length ? xlsx.sharedStrings[idx] : null;
+  }
+  if (attrs.contains('t="inlineStr"') || attrs.contains('t="str"')) {
+    return RegExp(
+      r'<t[^>]*>([^<]*)</t>',
+      dotAll: true,
+    ).firstMatch(body)?.group(1);
+  }
+  return RegExp(r'<v>([^<]*)</v>').firstMatch(body)?.group(1);
+}
+
+/// Ambil seluruh teks dari word/document.xml DOCX.
+String _docxText(Uint8List bytes) {
+  final zip = ZipDecoder().decodeBytes(bytes);
+  final doc = zip.findFile('word/document.xml')!.content as List<int>;
+  return String.fromCharCodes(doc);
+}
+
+/// Ekstrak konten stream PDF (di-inflate bila FlateDecode).
+List<String> _pdfStreams(Uint8List bytes) {
+  final raw = latin1.decode(bytes, allowInvalid: true);
+  final out = <String>[];
+  final streamRe = RegExp(r'stream\r?\n');
+  var searchFrom = 0;
+  while (true) {
+    final m = streamRe.firstMatch(raw.substring(searchFrom));
+    if (m == null) break;
+    final start = searchFrom + m.end;
+    final end = raw.indexOf('endstream', start);
+    if (end < 0) break;
+    final chunk = bytes.sublist(start, end);
+    final dictStart = raw.lastIndexOf('<<', start);
+    final dict = dictStart >= 0 ? raw.substring(dictStart, start) : '';
+    if (dict.contains('/FlateDecode')) {
+      try {
+        final inflated = ZLibDecoder().decodeBytes(chunk);
+        out.add(latin1.decode(inflated, allowInvalid: true));
+      } on FormatException {
+        // Stream rusak: lewati, akan terdeteksi lewat assert struktur.
+      }
+    } else {
+      out.add(latin1.decode(chunk, allowInvalid: true));
+    }
+    searchFrom = end + 'endstream'.length;
+  }
+  return out;
+}
+
+int _pdfPageCount(Uint8List bytes) {
+  final text = latin1.decode(bytes, allowInvalid: true);
+  return RegExp(r'/Type\s*/Page[^s]').allMatches(text).length;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  final user = UserModel(
+    id: 1,
+    fullName: 'Owner Bengkel',
+    email: 'owner@example.com',
+    passwordHash: 'x',
+    roles: const ['owner'],
+    createdAt: '2024-01-01',
+  );
+
+  final items = [
+    InventoryItem(
+      id: 1,
+      ownerId: 1,
+      itemName: 'Oli Mesin',
+      itemCode: 'OLI-01',
+      category: 'Oli',
+      stock: 10,
+      minimumStock: 2,
+      buyingPrice: 10000,
+      sellingPrice: 15000,
+      createdAt: '2024-01-01',
+      updatedAt: '2024-01-01',
+    ),
+  ];
+
+  final transactions = [
+    StockTransaction(
+      id: 1,
+      inventoryId: 1,
+      ownerId: 1,
+      transactionDate: '2024-06-10T09:00:00',
+      transactionType: 'IN',
+      quantity: 5,
+      notes: 'Restok',
+      createdAt: '2024-06-10',
+    ),
+    StockTransaction(
+      id: 2,
+      inventoryId: 1,
+      ownerId: 1,
+      transactionDate: '2024-06-20T14:00:00',
+      transactionType: 'OUT',
+      quantity: 2,
+      notes: 'Pakai',
+      createdAt: '2024-06-20',
+    ),
+  ];
+
+  final period = PeriodFilter(
+    startDate: DateTime(2024, 6, 1),
+    endDate: DateTime(2024, 6, 30),
+  );
+
+  final data = WorkshopReportData(
+    items: items,
+    transactions: transactions,
+    period: period,
+  );
+
+  group('ExcelWorkshopService', () {
+    late Uint8List bytes;
+    late _Xlsx xlsx;
+
+    setUpAll(() {
+      bytes = ExcelWorkshopService().generateWorkshopReport(
+        owner: user,
+        data: data,
+        vehicleName: 'Honda Beat',
+        licensePlate: 'B 1234 XYZ',
+      );
+      xlsx = _parseXlsx(bytes);
+    });
+
+    test('XLSX asli: bisa di-decode ulang tanpa exception', () {
+      expect(xlsx.sheets, isNotEmpty);
+      expect(xlsx.sheets.containsKey('Ringkasan'), isTrue);
+      expect(xlsx.sheets.containsKey('Detail Stok'), isTrue);
+    });
+
+    test('Ringkasan memuat periode dan total stok masuk/keluar', () {
+      expect(_cellText(xlsx, 'Ringkasan', 'B2'), '1');
+      expect(_cellText(xlsx, 'Ringkasan', 'B3'), '10');
+      expect(_cellText(xlsx, 'Ringkasan', 'B7'), '5');
+      expect(_cellText(xlsx, 'Ringkasan', 'B8'), '2');
+    });
+
+    test('Detail Stok memuat transaksi pada periode', () {
+      expect(_cellText(xlsx, 'Detail Stok', 'B2'), '10 Juni 2024');
+      expect(_cellText(xlsx, 'Detail Stok', 'C2'), 'Masuk');
+      expect(_cellText(xlsx, 'Detail Stok', 'B3'), '20 Juni 2024');
+      expect(_cellText(xlsx, 'Detail Stok', 'C3'), 'Keluar');
+    });
+  });
+
+  group('PdfWorkshopService', () {
+    late Uint8List bytes;
+
+    setUpAll(() async {
+      bytes = await PdfWorkshopService().generateWorkshopReportFromData(
+        owner: user,
+        data: data,
+        vehicleName: 'Honda Beat',
+        licensePlate: 'B 1234 XYZ',
+        orientation: PdfOrientation.portrait,
+      );
+    });
+
+    test('PDF asli: header %PDF dan trailer %%EOF', () {
+      final head = String.fromCharCodes(bytes.take(5));
+      expect(head, '%PDF-');
+      expect(bytes.length, greaterThan(500));
+      expect(
+        String.fromCharCodes(bytes.skip(bytes.length - 32)),
+        contains('%%EOF'),
+      );
+    });
+
+    test('PDF asli: punya 3 halaman dan content stream tidak kosong', () {
+      expect(_pdfPageCount(bytes), 3);
+      final streams = _pdfStreams(bytes);
+      expect(streams.length, greaterThan(0));
+      expect(
+        streams.any(
+          (s) => s.contains('BT') && (s.contains('Tj') || s.contains('TJ')),
+        ),
+        isTrue,
+        reason: 'tidak ada operator teks pada content stream',
+      );
+    });
+  });
+
+  group('WordWorkshopService', () {
+    late Uint8List templateBytes;
+    late Uint8List bytes;
+    late String docXml;
+
+    setUpAll(() async {
+      final file = File('assets/report_template.docx');
+      expect(file.existsSync(), isTrue);
+      templateBytes = file.readAsBytesSync();
+      bytes = (await WordWorkshopService().generateFromTemplate(
+        owner: user,
+        data: data,
+        templateBytes: templateBytes,
+        vehicleName: 'Honda Beat',
+        licensePlate: 'B 1234 XYZ',
+      ))!;
+      docXml = _docxText(bytes);
+    });
+
+    test('DOCX asli: tidak ada placeholder mentah', () {
+      for (final tag in ['docname', 'passport', 'tablelist', 'plainview']) {
+        expect(
+          docXml.contains('>$tag<'),
+          isFalse,
+          reason: 'placeholder "$tag" bocor',
+        );
+      }
+      for (var i = 1; i <= 4; i++) {
+        expect(
+          RegExp(r'>key$i<').hasMatch(docXml),
+          isFalse,
+          reason: 'placeholder "key$i" bocor',
+        );
+      }
+    });
+
+    test('DOCX memuat periode dan transaksi', () {
+      expect(docXml.contains('10 Juni 2024'), isTrue);
+      expect(docXml.contains('20 Juni 2024'), isTrue);
+      expect(docXml.contains('Restok'), isTrue);
+      expect(docXml.contains('Pakai'), isTrue);
+    });
+  });
+
+  group('Pilihan tunggal: setiap format hanya menghasilkan satu berkas', () {
+    late Uint8List templateBytes;
+
+    setUpAll(() {
+      templateBytes = File('assets/report_template.docx').readAsBytesSync();
+    });
+
+    test('Pilihan Excel hanya menghasilkan .xlsx (bisa di-decode)', () {
+      final bytes = ExcelWorkshopService().generateWorkshopReport(
+        owner: user,
+        data: data,
+      );
+      final xlsx = _parseXlsx(bytes);
+      expect(xlsx.sheets, isNotEmpty);
+      expect(xlsx.sheets.containsKey('Ringkasan'), isTrue);
+      expect(xlsx.sheets.containsKey('Detail Stok'), isTrue);
+      expect(xlsx.sheets.containsKey('Daftar Barang'), isTrue);
+    });
+
+    test(
+      'Pilihan PDF hanya menghasilkan .pdf (%PDF header, %%EOF trailer)',
+      () async {
+        final bytes = await PdfWorkshopService().generateWorkshopReportFromData(
+          owner: user,
+          data: data,
+          orientation: PdfOrientation.portrait,
+        );
+        final head = String.fromCharCodes(bytes.take(5));
+        final tail = String.fromCharCodes(bytes.skip(bytes.length - 32));
+        expect(head, '%PDF-');
+        expect(tail, contains('%%EOF'));
+        expect(_pdfPageCount(bytes), greaterThan(0));
+      },
+    );
+
+    test(
+      'Pilihan Word hanya menghasilkan .docx (document.xml tanpa placeholder)',
+      () async {
+        final bytes = (await WordWorkshopService().generateFromTemplate(
+          owner: user,
+          data: data,
+          templateBytes: templateBytes,
+        ))!;
+        final zip = ZipDecoder().decodeBytes(bytes);
+        expect(zip.findFile('word/document.xml'), isNotNull);
+        final docXml = String.fromCharCodes(
+          zip.findFile('word/document.xml')!.content as List<int>,
+        );
+        expect(docXml.contains('>docname<'), isFalse);
+        expect(docXml.contains('>passport<'), isFalse);
+        expect(docXml.contains('>tablelist<'), isFalse);
+        expect(docXml.contains('>plainview<'), isFalse);
+        for (var i = 1; i <= 4; i++) {
+          expect(docXml.contains('>key$i<'), isFalse);
+        }
+      },
+    );
+  });
+
+  group('Kesamaan data antar format', () {
+    late Uint8List templateBytes;
+
+    setUpAll(() {
+      final file = File('assets/report_template.docx');
+      templateBytes = file.readAsBytesSync();
+    });
+
+    test('Ketiga format memuat periode yang sama', () async {
+      final excel = ExcelWorkshopService().generateWorkshopReport(
+        owner: user,
+        data: data,
+      );
+      final pdf = await PdfWorkshopService().generateWorkshopReportFromData(
+        owner: user,
+        data: data,
+      );
+      final docx = (await WordWorkshopService().generateFromTemplate(
+        owner: user,
+        data: data,
+        templateBytes: templateBytes,
+      ))!;
+
+      final excelXlsx = _parseXlsx(excel);
+      final excelPeriod = _cellText(excelXlsx, 'Meta', 'A6') ?? '';
+      // Meta A6: 'Periode: 01 Juni 2024 - 30 Juni 2024'
+      final docxText = _docxText(docx);
+      final pdfStreams = _pdfStreams(pdf).join('\n');
+
+      expect(excelPeriod, contains('1 Juni 2024'));
+      expect(docxText.contains('1 Juni 2024'), isTrue);
+      expect(pdfStreams.isNotEmpty, isTrue);
+    });
+
+    test('Ketiga format memuat transaksi yang sama', () async {
+      final excel = ExcelWorkshopService().generateWorkshopReport(
+        owner: user,
+        data: data,
+      );
+      final docx = (await WordWorkshopService().generateFromTemplate(
+        owner: user,
+        data: data,
+        templateBytes: templateBytes,
+      ))!;
+
+      final excelXlsx = _parseXlsx(excel);
+      final d1 = _cellText(excelXlsx, 'Detail Stok', 'B2') ?? '';
+      final d2 = _cellText(excelXlsx, 'Detail Stok', 'B3') ?? '';
+      final docxText = _docxText(docx);
+
+      expect(d1, '10 Juni 2024');
+      expect(docxText.contains('10 Juni 2024'), isTrue);
+      expect(d2, '20 Juni 2024');
+      expect(docxText.contains('20 Juni 2024'), isTrue);
+    });
+  });
+}
