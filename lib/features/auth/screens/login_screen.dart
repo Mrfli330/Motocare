@@ -1,5 +1,3 @@
-import "package:motocare/features/owner/dashboard/owner_dashboard_screen.dart";
-import "package:motocare/features/user/dashboard/user_dashboard_screen.dart";
 import "package:flutter/foundation.dart";
 import "package:motocare/services/unified_auth_service.dart";
 import "package:motocare/services/mode_service.dart";
@@ -70,32 +68,11 @@ class _LoginScreenState extends State<LoginScreen> {
       }
 
       final restoredUser = result.user!;
-      final roles = restoredUser.roles;
 
-      final hasUser = roles.contains("user");
-      final hasOwner = roles.contains("owner");
-
-      final activeMode = await _modeService.getActiveMode();
-
-      if (!mounted) return;
-
-      // Akun dengan dua role harus selalu memilih mode.
-      // Mode lama yang tersimpan tidak boleh melewati pilihan ini.
-      if (hasUser && hasOwner) {
-        _navigateToCombinedSplash(restoredUser);
-        return;
-      }
-
-      // Akun dengan satu role tetap dapat melanjutkan ke dashboard.
-      if (hasOwner) {
-        _navigateToDashboard(restoredUser, "owner");
-      } else if (hasUser) {
-        _navigateToDashboard(restoredUser, "user");
-      } else if (activeMode != null && activeMode.isNotEmpty) {
-        _navigateToDashboard(restoredUser, activeMode);
-      } else {
-        _navigateToCombinedSplash(restoredUser);
-      }
+      // Arahkan selalu ke halaman pemilihan mode agar konsisten dengan konsep dua mode
+      // serta aturan pemeriksaan hak akses Mode Owner.
+      _navigateToCombinedSplash(restoredUser);
+      return;
     } catch (e, s) {
       debugPrint('LOGIN: session restoration error: $e\n$s');
     }
@@ -107,19 +84,6 @@ class _LoginScreenState extends State<LoginScreen> {
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(builder: (_) => SplashScreen(pendingUser: user)),
-    );
-  }
-
-  /// Mengarahkan pengguna langsung ke dashboard berdasarkan role.
-  void _navigateToDashboard(UserModel user, String activeMode) {
-    final Widget dest = activeMode == "owner"
-        ? OwnerDashboardScreen(owner: user)
-        : UserDashboardScreen(user: user);
-
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => dest),
-      (route) => false,
     );
   }
 
@@ -148,38 +112,18 @@ class _LoginScreenState extends State<LoginScreen> {
 
         final newCode = user.recoveryCode;
 
-        if (newCode != null && newCode.isNotEmpty) {
+        if (newCode != null && newCode.isNotEmpty && !newCode.startsWith(r'$2')) {
           await _showNewRecoveryCodeDialog(newCode);
 
           if (!mounted) return;
         }
 
-        // Tentukan role pengguna.
-        final hasUser = user.roles.contains("user");
-        final hasOwner = user.roles.contains("owner");
-
-        if (hasUser && hasOwner) {
-          // Akun dengan dua role wajib memilih mode.
-          Navigator.pushAndRemoveUntil(
-            context,
-            MaterialPageRoute(builder: (_) => SplashScreen(pendingUser: user)),
-            (route) => false,
-          );
-        } else if (hasOwner) {
-          // Akun owner langsung menuju dashboard owner.
-          await _modeService.setActiveMode("owner");
-
-          if (!mounted) return;
-
-          _navigateToDashboard(user, "owner");
-        } else {
-          // Akun user langsung menuju dashboard user.
-          await _modeService.setActiveMode("user");
-
-          if (!mounted) return;
-
-          _navigateToDashboard(user, "user");
-        }
+        // Setelah login berhasil, tampilkan pilihan mode sesuai hak akses akun.
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => SplashScreen(pendingUser: user)),
+          (route) => false,
+        );
       } else {
         ScaffoldMessenger.of(context).clearSnackBars();
 

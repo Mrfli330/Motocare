@@ -80,6 +80,22 @@ class LocationService {
     );
   }
 
+  /// Ambil posisi terakhir yang tersimpan pada perangkat (jika ada),
+  /// tanpa menunggu kunci GPS baru. Mengembalikan `null` jika tidak tersedia.
+  Future<UserLocation?> getLastKnownPosition() async {
+    try {
+      final position = await Geolocator.getLastKnownPosition();
+      if (position == null) return null;
+      return UserLocation(
+        latitude: position.latitude,
+        longitude: position.longitude,
+        accuracy: position.accuracy,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Ambil posisi dengan menormalisasi seluruh kondisi gagal menjadi status.
   Future<LocationResult> resolveLocation() async {
     try {
@@ -111,7 +127,7 @@ class LocationService {
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 20),
+          timeLimit: Duration(seconds: 12),
         ),
       );
       return LocationResult.success(
@@ -122,6 +138,10 @@ class LocationService {
         ),
       );
     } on TimeoutException {
+      final last = await getLastKnownPosition();
+      if (last != null) {
+        return LocationResult.success(last);
+      }
       return const LocationResult.failure(
         LocationStatus.failure,
         'Waktu pengambilan lokasi habis. Coba lagi di area dengan sinyal GPS.',
@@ -132,6 +152,10 @@ class LocationService {
         'GPS tidak aktif. Aktifkan lokasi perangkat untuk melihat bengkel terdekat.',
       );
     } catch (_) {
+      final last = await getLastKnownPosition();
+      if (last != null) {
+        return LocationResult.success(last);
+      }
       return const LocationResult.failure(
         LocationStatus.failure,
         'Gagal mendapatkan lokasi. Cari bengkel dengan pencarian manual.',

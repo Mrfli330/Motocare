@@ -1,6 +1,7 @@
 class ReminderModel {
   final int? id;
   final int userId;
+  final String? motorcycleId;
   final String title;
   final String? description;
   final String? targetDate;
@@ -11,6 +12,7 @@ class ReminderModel {
   ReminderModel({
     this.id,
     required this.userId,
+    this.motorcycleId,
     required this.title,
     this.description,
     this.targetDate,
@@ -23,6 +25,7 @@ class ReminderModel {
     return {
       'id': id,
       'user_id': userId,
+      'motorcycle_id': motorcycleId,
       'title': title,
       'description': description,
       'target_date': targetDate,
@@ -36,6 +39,7 @@ class ReminderModel {
     return ReminderModel(
       id: map['id'] as int?,
       userId: map['user_id'] as int? ?? 0,
+      motorcycleId: map['motorcycle_id'] as String?,
       title: map['title'] as String? ?? '',
       description: map['description'] as String?,
       targetDate: map['target_date'] as String?,
@@ -48,6 +52,7 @@ class ReminderModel {
   ReminderModel copyWith({
     int? id,
     int? userId,
+    String? motorcycleId,
     String? title,
     String? description,
     String? targetDate,
@@ -58,6 +63,7 @@ class ReminderModel {
     return ReminderModel(
       id: id ?? this.id,
       userId: userId ?? this.userId,
+      motorcycleId: motorcycleId ?? this.motorcycleId,
       title: title ?? this.title,
       description: description ?? this.description,
       targetDate: targetDate ?? this.targetDate,

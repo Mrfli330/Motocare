@@ -108,7 +108,8 @@ class UnifiedAuthService {
         );
       }
 
-      localUser = existing;
+      // Jangan kembalikan hash recovery code yang tersimpan di SQLite ke UI.
+      localUser = existing.copyWith(recoveryCode: () => null);
     } else {
       await _updateLocalRoles(localUser.id!, publicRole);
       localUser = localUser.copyWith(roles: [publicRole]);
@@ -340,9 +341,11 @@ class UnifiedAuthService {
         roles.join(','),
       );
 
+      // Jangan kembalikan hash recovery_code yang tersimpan di SQLite sebagai plaintext.
       return existing.copyWith(
         fullName: existing.fullName,
         roles: roles,
+        recoveryCode: () => null,
       );
     }
 

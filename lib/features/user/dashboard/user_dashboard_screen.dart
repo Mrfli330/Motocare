@@ -4,7 +4,9 @@ import "package:motocare/data/models/maintenance_record_model.dart";
 import "package:motocare/data/models/reminder_model.dart";
 import "package:motocare/data/repositories/maintenance_repository.dart";
 import "package:motocare/data/repositories/reminder_repository.dart";
+import "package:motocare/features/user/booking/booking_list_user_screen.dart";
 import "package:motocare/services/mode_dialog.dart";
+import "package:motocare/services/supabase_service.dart";
 import "package:motocare/features/user/motorcycle/motorcycle_form_screen.dart";
 import "package:motocare/data/repositories/motorcycle_repository.dart";
 import "package:motocare/data/models/motorcycle_model.dart";
@@ -77,7 +79,12 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
   bool _isLoading = true;
   bool _hasDataErrors = false;
   String _lastOdometer = "Belum ada";
+  int? _currentOdometerValue;
   bool _isDialogOpen = false;
+
+  Future<WorkshopPage>? _workshopsFuture;
+  Future<String?>? _onlineUserIdFuture;
+  Future<List<MotorcycleModel>>? _motorcyclesFuture;
 
   String? _loadError;
 
@@ -87,7 +94,23 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
     _maintenanceRepo = widget.maintenanceRepository ?? MaintenanceRepository();
     _reminderRepo = widget.reminderRepository ?? ReminderRepository.instance;
     WidgetsBinding.instance.addObserver(this);
+    _initOnlineFutures();
     _loadData();
+  }
+
+  Future<String?> _resolveOnlineUserId() async {
+    final live = SupabaseService.instance?.client.auth.currentUser?.id;
+    if (live != null && live.isNotEmpty) return live;
+    return ModeService.instance.getOnlineUserId();
+  }
+
+  void _initOnlineFutures() {
+    _workshopsFuture = WorkshopMapService(null)
+        .searchWorkshops(const WorkshopSearchFilter());
+    _onlineUserIdFuture = _resolveOnlineUserId();
+    final motoRepo = MotorcycleRepository();
+    _motorcyclesFuture =
+        motoRepo.isOnline ? motoRepo.listMine() : Future.value(<MotorcycleModel>[]);
   }
 
   @override
@@ -106,12 +129,17 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
     }
   }
 
-  /// Menghitung ulang status pengingat berdasarkan tanggal perangkat saat ini.
+  /// Menghitung ulang status pengingat berdasarkan tanggal dan odometer terkini.
   Future<void> _refreshReminderStatuses() async {
     try {
-      final reminders = await _reminderRepo.getAllReminders(widget.user.id!);
+      final userId = widget.user.id;
+      if (userId == null) return;
+      final reminders = await _reminderRepo.getAllReminders(userId);
       final updated = reminders.map((r) {
-        final status = ReminderCalculator.calculateStatus(r);
+        final status = ReminderCalculator.calculateStatus(
+          r,
+          currentOdometer: _currentOdometerValue,
+        );
         return status == r.status ? r : r.copyWith(status: status);
       }).toList();
       if (!mounted) return;
@@ -129,6 +157,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
       _isLoading = true;
       _loadError = null;
       _hasDataErrors = false;
+      _initOnlineFutures();
     });
 
     final userId = widget.user.id;
@@ -171,9 +200,15 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
 
       try {
         final rawReminders = await _reminderRepo.getAllReminders(userId);
+        final odoValue = lastOdometerRecord?.odometer;
         reminders = rawReminders
             .map(
-              (r) => r.copyWith(status: ReminderCalculator.calculateStatus(r)),
+              (r) => r.copyWith(
+                status: ReminderCalculator.calculateStatus(
+                  r,
+                  currentOdometer: odoValue,
+                ),
+              ),
             )
             .where((r) => r.status != 'Selesai')
             .toList();
@@ -191,6 +226,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
       _isLoading = false;
       _hasDataErrors = errors.isNotEmpty;
       _loadError = errors.isEmpty ? null : errors.join('\n');
+      _currentOdometerValue = lastOdometerRecord?.odometer;
       _lastOdometer =
           (lastOdometerRecord != null && lastOdometerRecord.odometer > 0)
           ? lastOdometerRecord.odometer.toString()
@@ -684,6 +720,9 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                             const SizedBox(height: 24),
                             // Cari Bengkel (peta OSM) — entry point fitur M4.
                             _buildFindWorkshopCard(context),
+                            const SizedBox(height: 12),
+                            // Booking Servis — daftar & buat booking online.
+                            _buildBookingCard(context),
                             const SizedBox(height: 24),
                             // Kendaraan Saya — CRUD motor milik user (online).
                             _buildMotorcycleCard(context),
@@ -1023,6 +1062,88 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
     );
   }
 
+  /// Kartu akses fitur Booking Servis.
+  Widget _buildBookingCard(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () async {
+        final onlineUserId = await _resolveOnlineUserId();
+        if (!context.mounted) return;
+        if (onlineUserId == null || onlineUserId.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Login online terlebih dahulu untuk mengakses booking.'),
+            ),
+          );
+          return;
+        }
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => BookingListUserScreen(userId: onlineUserId),
+          ),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: const Color(0xFF1E3A8A).withValues(alpha: 0.25),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.grey.withValues(alpha: 0.1),
+              spreadRadius: 2,
+              blurRadius: 5,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E3A8A).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.event_available_outlined,
+                color: Color(0xFF1E3A8A),
+                size: 26,
+              ),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Booking Servis',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF1E3A8A),
+                    ),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    'Jadwalkan, ubah, batalkan & pantau riwayat booking',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: Color(0xFF1E3A8A)),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// Kartu akses fitur pencarian bengkel (peta OpenStreetMap).
   Widget _buildFindWorkshopCard(BuildContext context) {
     return InkWell(
@@ -1123,9 +1244,9 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
 
   /// Kartu "Lapor Kerusakan": pilih bengkel aktif + kirim laporan via
   /// [ServiceRequestFormScreen]. Setelah sukses, SnackBar muncul.
-  Widget _buildDamageReportCard(BuildContext context) {    return FutureBuilder<WorkshopPage>(
-      future: WorkshopMapService(null)
-          .searchWorkshops(const WorkshopSearchFilter()),
+  Widget _buildDamageReportCard(BuildContext context) {
+    return FutureBuilder<WorkshopPage>(
+      future: _workshopsFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Card(
@@ -1168,16 +1289,27 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                     children: workshops.map((w) {
                       return ListTile(
                         leading: const Icon(Icons.build_circle),
-                        title: Text(w.name),
+                        title: Text(
+                          w.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         subtitle: Text(
                           w.address,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         trailing: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           onPressed: () async {
-                            final onlineUserId =
-                                await ModeService.instance.getOnlineUserId();
+                            final onlineUserId = await _resolveOnlineUserId();
                             if (!context.mounted) return;
                             if (onlineUserId == null) {
                               ScaffoldMessenger.of(context).showSnackBar(
@@ -1225,8 +1357,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
   /// lalu buka ChatScreen.
   Widget _buildChatCard(BuildContext context) {
     return FutureBuilder<WorkshopPage>(
-      future: WorkshopMapService(null)
-          .searchWorkshops(const WorkshopSearchFilter()),
+      future: _workshopsFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Card(
@@ -1269,21 +1400,44 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                     children: workshops.map((w) {
                       return ListTile(
                         leading: const Icon(Icons.chat_bubble_outline),
-                        title: Text(w.name),
+                        title: Text(
+                          w.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         subtitle: Text(
                           w.address,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         trailing: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                           onPressed: () async {
-                            final onlineUserId = await ModeService.instance
-                                .getOnlineUserId();
+                            final onlineUserId = SupabaseService
+                                    .instance?.client.auth.currentUser?.id ??
+                                await ModeService.instance.getOnlineUserId();
                             if (!context.mounted) return;
                             if (onlineUserId == null) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
                                   content: Text('Login untuk chat'),
+                                ),
+                              );
+                              return;
+                            }
+                            if (w.ownerId == onlineUserId) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Anda adalah pemilik bengkel ini. Gunakan Mode Owner untuk membalas chat pelanggan.',
+                                  ),
                                 ),
                               );
                               return;
@@ -1301,6 +1455,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                                     conversationId: conv.id,
                                     currentUserId: onlineUserId,
                                     title: 'Chat: ${w.name}',
+                                    peerName: w.name,
+                                    peerSubtitle: 'Bengkel',
                                   ),
                                 ),
                               );
@@ -1362,7 +1518,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
     }
 
     return FutureBuilder<String?>(
-      future: ModeService.instance.getOnlineUserId(),
+      future: _onlineUserIdFuture,
       builder: (context, userSnapshot) {
         final onlineUserId = userSnapshot.data;
         if (onlineUserId == null) {
@@ -1399,7 +1555,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
         }
 
         return FutureBuilder<List<MotorcycleModel>>(
-          future: repo.listMine(),
+          future: _motorcyclesFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return Card(
@@ -1447,7 +1603,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                               ),
                             );
                             if (saved == true) {
-                              setState(() => _loadData());
+                              await _loadData();
                             }
                           },
                           icon: const Icon(Icons.add),
@@ -1476,7 +1632,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                                 fontWeight: FontWeight.bold,
                               )),
                           subtitle: Text(
-                            '${v.licensePlate}${v.year > 0 ? ' • $v' : ''}',
+                            '${v.licensePlate}${v.year > 0 ? ' • ${v.year}' : ''}',
                             style:
                                 const TextStyle(fontSize: 12, color: Colors.grey),
                           ),
@@ -1495,7 +1651,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                                         ),
                                       );
                                   if (ok == true) {
-                                    setState(() => _loadData());
+                                    await _loadData();
                                   }
                                 },
                                 icon: const Icon(Icons.edit, size: 20),
@@ -1537,7 +1693,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen>
                                           ),
                                         );
                                       }
-                                      setState(() => _loadData());
+                                      await _loadData();
                                     } catch (e) {
                                       if (context.mounted) {
                                         ScaffoldMessenger.of(context).showSnackBar(

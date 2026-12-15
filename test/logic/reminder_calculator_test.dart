@@ -120,5 +120,56 @@ void main() {
         false,
       );
     });
+
+    test('calculateStatus evaluates odometer reminders when currentOdometer given', () {
+      final rem = ReminderModel(
+        userId: 1,
+        title: 'Ganti Oli',
+        targetOdometer: 10000,
+        status: 'Akan Datang',
+        createdAt: '2026-11-01',
+      );
+      expect(
+        ReminderCalculator.calculateStatus(rem, currentOdometer: 9500),
+        'Akan Datang',
+      );
+      expect(
+        ReminderCalculator.calculateStatus(rem, currentOdometer: 10000),
+        'Hari Ini',
+      );
+      expect(
+        ReminderCalculator.calculateStatus(rem, currentOdometer: 10200),
+        'Terlewat',
+      );
+      expect(
+        ReminderCalculator.isUrgent(rem, currentOdometer: 9850),
+        true,
+      );
+      expect(
+        ReminderCalculator.isUrgent(rem, currentOdometer: 9000),
+        false,
+      );
+    });
+
+    test('sortByDate handles malformed dates without throwing', () {
+      final list = [
+        ReminderModel(
+          userId: 1,
+          title: 'Invalid',
+          targetDate: 'not-a-date',
+          status: 'Akan Datang',
+          createdAt: '2026-11-01',
+        ),
+        ReminderModel(
+          userId: 1,
+          title: 'Valid',
+          targetDate: '2026-11-10',
+          status: 'Akan Datang',
+          createdAt: '2026-11-01',
+        ),
+      ];
+      final sorted = ReminderCalculator.sortByDate(list);
+      expect(sorted.first.title, 'Valid');
+    });
   });
 }

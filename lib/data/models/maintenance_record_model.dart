@@ -1,6 +1,7 @@
 class MaintenanceRecord {
   final int? id;
   final int userId;
+  final String? motorcycleId;
   final String serviceType;
   final String? title;
   final String serviceDate;
@@ -13,6 +14,7 @@ class MaintenanceRecord {
   const MaintenanceRecord({
     this.id,
     required this.userId,
+    this.motorcycleId,
     required this.serviceType,
     this.title,
     required this.serviceDate,
@@ -27,6 +29,7 @@ class MaintenanceRecord {
     return {
       'id': id,
       'user_id': userId,
+      'motorcycle_id': motorcycleId,
       'service_type': serviceType,
       'title': title,
       'service_date': serviceDate,
@@ -42,6 +45,7 @@ class MaintenanceRecord {
     return MaintenanceRecord(
       id: map['id'] as int?,
       userId: map['user_id'] as int? ?? 0,
+      motorcycleId: map['motorcycle_id'] as String?,
       serviceType: map['service_type'] as String? ?? 'Lainnya',
       title: map['title'] as String?,
       serviceDate: map['service_date'] as String? ?? '',
@@ -56,6 +60,7 @@ class MaintenanceRecord {
   MaintenanceRecord copyWith({
     int? id,
     int? userId,
+    String? motorcycleId,
     String? serviceType,
     String? title,
     String? serviceDate,
@@ -68,6 +73,7 @@ class MaintenanceRecord {
     return MaintenanceRecord(
       id: id ?? this.id,
       userId: userId ?? this.userId,
+      motorcycleId: motorcycleId ?? this.motorcycleId,
       serviceType: serviceType ?? this.serviceType,
       title: title ?? this.title,
       serviceDate: serviceDate ?? this.serviceDate,

@@ -11,7 +11,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 class SupabaseInventoryRepository {
   final SupabaseClient? _clientOverride;
 
-  SupabaseInventoryRepository({this._clientOverride});
+  SupabaseInventoryRepository({SupabaseClient? clientOverride})
+      : _clientOverride = clientOverride;
 
   SupabaseClient? get _client =>
       _clientOverride ?? SupabaseService.instance?.client;
@@ -159,5 +160,37 @@ class SupabaseInventoryRepository {
     }
     final rows = await query;
     return rows.map(StockTransactionModel.fromJson).toList();
+  }
+
+  /// Hapus transaksi stok dan kembalikan delta stok ke `inventory_items.stock`
+  /// secara aman agar saldo barang tetap konsisten.
+  Future<void> deleteTransaction(StockTransactionModel tx) async {
+    final client = _client;
+    if (client == null) {
+      throw Exception('Supabase belum terkonfigurasi (offline).');
+    }
+    final current = await client
+        .from('inventory_items')
+        .select('stock')
+        .eq('id', tx.inventoryId)
+        .eq('workshop_id', tx.workshopId)
+        .maybeSingle();
+    if (current != null) {
+      final currentStock = (current['stock'] as num?)?.toInt() ?? 0;
+      final revertedStock = currentStock - tx.signedQuantity;
+      if (!isValidDeltaResult(revertedStock)) {
+        throw Exception('Penghapusan akan membuat stok menjadi negatif.');
+      }
+      await client
+          .from('inventory_items')
+          .update({'stock': revertedStock})
+          .eq('id', tx.inventoryId)
+          .eq('workshop_id', tx.workshopId);
+    }
+    await client
+        .from('stock_transactions')
+        .delete()
+        .eq('id', tx.id)
+        .eq('workshop_id', tx.workshopId);
   }
 }

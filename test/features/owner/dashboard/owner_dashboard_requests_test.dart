@@ -26,8 +26,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 800));
       await tester.pumpAndSettle();
 
-      // Kartu Laporan Masuk ada di tree.
+      // Kartu Laporan Masuk dan tombol Tambah Lokasi Bengkel ada di tree.
       expect(find.text('Laporan Masuk'), findsOneWidget);
+      expect(find.text('Tambah Lokasi Bengkel'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

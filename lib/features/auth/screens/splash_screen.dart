@@ -81,6 +81,16 @@ class _SplashScreenState extends State<SplashScreen> {
   Future<void> _selectMode(String role, UserModel user) async {
     if (_selectingMode) return;
 
+    if (role == 'owner' && !user.isOwner) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Akun Anda tidak memiliki hak akses Owner.'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
     setState(() => _selectingMode = true);
 
     try {
@@ -186,18 +196,29 @@ class _SplashScreenState extends State<SplashScreen> {
           onTap: () => _selectMode('user', user),
         ),
 
-        const SizedBox(height: 10),
-
-        // Pilihan Owner selalu ditampilkan.
-        _modeCard(
-          title: 'Mode Owner',
-          subtitle:
-              'Kelola inventaris, stok, transaksi, dan laporan bengkel.',
-          icon: Icons.build,
-          accent: const Color(0xFF93C5FD),
-          loading: _selectingMode,
-          onTap: () => _selectMode('owner', user),
-        ),
+        // Pilihan Owner hanya ditampilkan apabila akun memiliki role owner.
+        if (user.isOwner) ...[
+          const SizedBox(height: 10),
+          _modeCard(
+            title: 'Mode Owner',
+            subtitle:
+                'Kelola inventaris, stok, transaksi, dan laporan bengkel.',
+            icon: Icons.build,
+            accent: const Color(0xFF93C5FD),
+            loading: _selectingMode,
+            onTap: () => _selectMode('owner', user),
+          ),
+        ] else ...[
+          const SizedBox(height: 10),
+          const Text(
+            'Akses Mode Owner hanya tersedia untuk akun pemilik bengkel.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11,
+              color: Colors.white60,
+            ),
+          ),
+        ],
 
         const SizedBox(height: 16),
 

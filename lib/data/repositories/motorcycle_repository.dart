@@ -8,7 +8,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 class MotorcycleRepository {
   final SupabaseClient? _clientOverride;
 
-  MotorcycleRepository({this._clientOverride});
+  MotorcycleRepository({SupabaseClient? clientOverride})
+      : _clientOverride = clientOverride;
 
   SupabaseClient? get _client =>
       _clientOverride ?? SupabaseService.instance?.client;

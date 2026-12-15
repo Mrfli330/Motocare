@@ -9,35 +9,78 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 class BookingRepository {
   final SupabaseClient? _clientOverride;
 
-  BookingRepository({this._clientOverride});
+  BookingRepository({SupabaseClient? clientOverride})
+      : _clientOverride = clientOverride;
 
   SupabaseClient? get _client =>
       _clientOverride ?? SupabaseService.instance?.client;
 
   bool get isOnline => _client != null;
 
+  static const _selectWithRelations =
+      '*, workshops(name), motorcycles(brand, model, license_plate), profiles(full_name)';
+
   /// Booking milik User (RLS memfilter baris).
   Future<List<BookingModel>> listForUser(String userId) async {
     final client = _client;
     if (client == null) return const <BookingModel>[];
-    final rows = await client
-        .from('bookings')
-        .select()
-        .eq('user_id', userId)
-        .order('created_at', ascending: false);
-    return rows.map(BookingModel.fromJson).toList();
+    try {
+      final rows = await client
+          .from('bookings')
+          .select(_selectWithRelations)
+          .eq('user_id', userId)
+          .order('created_at', ascending: false);
+      return rows.map(BookingModel.fromJson).toList();
+    } catch (_) {
+      final rows = await client
+          .from('bookings')
+          .select()
+          .eq('user_id', userId)
+          .order('created_at', ascending: false);
+      return rows.map(BookingModel.fromJson).toList();
+    }
   }
 
   /// Booking masuk ke bengkel (sisi Owner).
   Future<List<BookingModel>> listForWorkshop(String workshopId) async {
     final client = _client;
     if (client == null) return const <BookingModel>[];
-    final rows = await client
-        .from('bookings')
-        .select()
-        .eq('workshop_id', workshopId)
-        .order('created_at', ascending: false);
-    return rows.map(BookingModel.fromJson).toList();
+    try {
+      final rows = await client
+          .from('bookings')
+          .select(_selectWithRelations)
+          .eq('workshop_id', workshopId)
+          .order('created_at', ascending: false);
+      return rows.map(BookingModel.fromJson).toList();
+    } catch (_) {
+      final rows = await client
+          .from('bookings')
+          .select()
+          .eq('workshop_id', workshopId)
+          .order('created_at', ascending: false);
+      return rows.map(BookingModel.fromJson).toList();
+    }
+  }
+
+  /// Booking masuk ke seluruh cabang bengkel milik Owner.
+  Future<List<BookingModel>> listForWorkshops(List<String> workshopIds) async {
+    final client = _client;
+    if (client == null || workshopIds.isEmpty) return const <BookingModel>[];
+    try {
+      final rows = await client
+          .from('bookings')
+          .select(_selectWithRelations)
+          .inFilter('workshop_id', workshopIds)
+          .order('created_at', ascending: false);
+      return rows.map(BookingModel.fromJson).toList();
+    } catch (_) {
+      final rows = await client
+          .from('bookings')
+          .select()
+          .inFilter('workshop_id', workshopIds)
+          .order('created_at', ascending: false);
+      return rows.map(BookingModel.fromJson).toList();
+    }
   }
 
   /// Buat booking baru (status `pending`).
@@ -54,23 +97,62 @@ class BookingRepository {
     return BookingModel.fromJson(row);
   }
 
-  /// Update status booking (Owner: terima/tolak/reschedule).
+  /// Update status booking (Owner/User: terima/tolak/reschedule/batal/proses/selesai).
   Future<void> updateStatus({
     required String bookingId,
     required BookingStatus status,
     DateTime? proposedDate,
+    DateTime? scheduledDate,
   }) async {
     final client = _client;
     if (client == null) {
       throw Exception('Supabase belum terkonfigurasi (offline).');
     }
-    await client.from('bookings').update(
-      BookingModel.toUpdateStatusMap(status: status, proposedDate: proposedDate),
-    ).eq('id', bookingId);
+    await client
+        .from('bookings')
+        .update(
+          BookingModel.toUpdateStatusMap(
+            status: status,
+            proposedDate: proposedDate,
+            scheduledDate: scheduledDate,
+          ),
+        )
+        .eq('id', bookingId);
   }
 
-  /// Deteksi konflik jadwal: ada booking aktif (pending/accepted) pada
-  /// hari yang sama yang bukan booking itu sendiri.
+  /// Update detail booking oleh User (bengkel, motor, jadwal, catatan, dll.).
+  Future<void> updateBooking({
+    required String bookingId,
+    String? workshopId,
+    String? motorcycleId,
+    String? serviceRequestId,
+    bool clearServiceRequest = false,
+    DateTime? scheduledDate,
+    String? notes,
+    BookingStatus? status,
+  }) async {
+    final client = _client;
+    if (client == null) {
+      throw Exception('Supabase belum terkonfigurasi (offline).');
+    }
+    await client
+        .from('bookings')
+        .update(
+          BookingModel.toUpdateDetailsMap(
+            workshopId: workshopId,
+            motorcycleId: motorcycleId,
+            serviceRequestId: serviceRequestId,
+            clearServiceRequest: clearServiceRequest,
+            scheduledDate: scheduledDate,
+            notes: notes,
+            status: status,
+          ),
+        )
+        .eq('id', bookingId);
+  }
+
+  /// Deteksi konflik jadwal: ada booking aktif (pending/accepted/in_progress)
+  /// pada hari yang sama yang bukan booking itu sendiri.
   static bool hasActiveConflict({
     required List<BookingModel> existing,
     required BookingModel candidate,

@@ -1,11 +1,12 @@
-import "dart:io" show exit;
-
+import "package:flutter/foundation.dart" show kIsWeb;
 import "package:flutter/material.dart";
+import "package:flutter/services.dart" show SystemNavigator;
 import "package:motocare/data/models/user_model.dart";
 import "package:motocare/features/auth/screens/login_screen.dart";
 import "package:motocare/features/owner/dashboard/owner_dashboard_screen.dart";
 import "package:motocare/features/user/dashboard/user_dashboard_screen.dart";
 import "package:motocare/services/mode_service.dart";
+import "package:motocare/services/unified_auth_service.dart";
 
 /// Dialog bersama untuk Dashboard User/Owner.
 ///
@@ -52,8 +53,9 @@ class ModeDialog {
     return result ?? false;
   }
 
-  /// Menjalankan logout: hapus sesi lalu kembali ke LoginScreen.
+  /// Menjalankan logout: hapus sesi Supabase + lokal lalu kembali ke LoginScreen.
   static Future<void> performLogout(BuildContext context) async {
+    await UnifiedAuthService.instance.logout();
     await ModeService.instance.clearSession();
     if (context.mounted) {
       Navigator.pushAndRemoveUntil(
@@ -72,6 +74,7 @@ class ModeDialog {
     String currentMode,
   ) async {
     final otherMode = currentMode == ownerMode ? userMode : ownerMode;
+    final canSwitch = otherMode == ownerMode ? user.isOwner : user.isUser;
     final otherTitle = otherMode == ownerMode
         ? "Pindah ke Owner"
         : "Pindah ke User";
@@ -85,10 +88,11 @@ class ModeDialog {
           "Anda berada di dashboard utama. Apa yang ingin dilakukan?",
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, "switch"),
-            child: Text(otherTitle),
-          ),
+          if (canSwitch)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, "switch"),
+              child: Text(otherTitle),
+            ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, "exit"),
             child: const Text("Keluar dari Aplikasi"),
@@ -106,7 +110,7 @@ class ModeDialog {
   ///
   /// - "switch": ganti mode Owner/User TANPA menghapus sesi akun (memakai
   ///   [ModeService.setActiveMode], mekanisme yang sudah ada).
-  /// - "exit": keluar dari aplikasi (proses diakhiri) TANPA clearSession,
+  /// - "exit": keluar dari aplikasi TANPA clearSession,
   ///   sehingga sesi dan data lokal tetap tersimpan saat aplikasi dibuka
   ///   lagi.
   /// - "cancel"/null: tidak ada aksi.
@@ -121,6 +125,8 @@ class ModeDialog {
     if (action == "switch") {
       final activeMode = currentMode;
       final otherMode = activeMode == ownerMode ? userMode : ownerMode;
+      final canSwitch = otherMode == ownerMode ? user.isOwner : user.isUser;
+      if (!canSwitch) return;
       await ModeService.instance.setActiveMode(otherMode);
       final Widget dest = otherMode == ownerMode
           ? OwnerDashboardScreen(owner: user)
@@ -134,7 +140,9 @@ class ModeDialog {
       }
     } else if (action == "exit") {
       // Keluar aplikasi saja, sesi dipertahankan (tidak logout).
-      exit(0);
+      if (!kIsWeb) {
+        await SystemNavigator.pop();
+      }
     }
   }
 }

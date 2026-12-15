@@ -15,7 +15,8 @@ class ChatAttachmentStorageService {
 
   final SupabaseClient? _clientOverride;
 
-  ChatAttachmentStorageService({this._clientOverride});
+  ChatAttachmentStorageService({SupabaseClient? clientOverride})
+      : _clientOverride = clientOverride;
 
   SupabaseClient? get _client =>
       _clientOverride ?? SupabaseService.instance?.client;

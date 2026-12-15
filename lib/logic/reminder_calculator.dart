@@ -4,6 +4,7 @@ class ReminderCalculator {
   static String calculateStatus(
     ReminderModel reminder, {
     DateTime? referenceDate,
+    int? currentOdometer,
   }) {
     final now = referenceDate ?? DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -32,8 +33,13 @@ class ReminderCalculator {
     }
 
     if (reminder.targetOdometer != null && reminder.targetOdometer! > 0) {
-      // For kilometer-based reminders, status depends on current odometer
-      // This would require passing current vehicle odometer value
+      if (currentOdometer != null && currentOdometer > 0) {
+        if (currentOdometer > reminder.targetOdometer!) {
+          return 'Terlewat';
+        } else if (currentOdometer == reminder.targetOdometer!) {
+          return 'Hari Ini';
+        }
+      }
       return 'Akan Datang';
     }
 
@@ -44,7 +50,11 @@ class ReminderCalculator {
     ReminderModel reminder, {
     int daysThreshold = 3,
     DateTime? referenceDate,
+    int? currentOdometer,
+    int odometerThreshold = 200,
   }) {
+    if (reminder.status == 'Selesai') return false;
+
     final now = referenceDate ?? DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
 
@@ -59,6 +69,14 @@ class ReminderCalculator {
       }
     }
 
+    if (reminder.targetOdometer != null &&
+        reminder.targetOdometer! > 0 &&
+        currentOdometer != null &&
+        currentOdometer > 0) {
+      final remainingKm = reminder.targetOdometer! - currentOdometer;
+      return remainingKm >= 0 && remainingKm <= odometerThreshold;
+    }
+
     return false;
   }
 
@@ -71,12 +89,13 @@ class ReminderCalculator {
 
   static List<ReminderModel> sortByDate(List<ReminderModel> reminders) {
     return reminders..sort((a, b) {
-      if (a.targetDate != null && b.targetDate != null) {
-        return DateTime.tryParse(a.targetDate!)!
-            .compareTo(DateTime.tryParse(b.targetDate!)!);
+      final da = a.targetDate != null ? DateTime.tryParse(a.targetDate!) : null;
+      final db = b.targetDate != null ? DateTime.tryParse(b.targetDate!) : null;
+      if (da != null && db != null) {
+        return da.compareTo(db);
       }
-      if (a.targetDate != null) return -1;
-      if (b.targetDate != null) return 1;
+      if (da != null) return -1;
+      if (db != null) return 1;
       return 0;
     });
   }
@@ -85,6 +104,8 @@ class ReminderCalculator {
     List<ReminderModel> reminders, {
     int daysThreshold = 3,
     DateTime? referenceDate,
+    int? currentOdometer,
+    int odometerThreshold = 200,
   }) {
     return reminders
         .where(
@@ -92,6 +113,8 @@ class ReminderCalculator {
             r,
             daysThreshold: daysThreshold,
             referenceDate: referenceDate,
+            currentOdometer: currentOdometer,
+            odometerThreshold: odometerThreshold,
           ),
         )
         .length;

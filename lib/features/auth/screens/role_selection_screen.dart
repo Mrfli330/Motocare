@@ -1,6 +1,7 @@
 import "package:flutter/material.dart";
 import "package:motocare/data/models/user_model.dart";
 import "package:motocare/services/mode_service.dart";
+import "package:motocare/services/unified_auth_service.dart";
 import "package:motocare/features/user/dashboard/user_dashboard_screen.dart";
 import "package:motocare/features/owner/dashboard/owner_dashboard_screen.dart";
 import "package:motocare/features/auth/screens/login_screen.dart";
@@ -38,6 +39,7 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
   }
 
   void _logout() async {
+    await UnifiedAuthService.instance.logout();
     await _modeService.clearSession();
     if (!mounted) return;
     // Gunakan route eksplisit (bukan named route "/") karena app tidak
@@ -107,15 +109,17 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                 subtitle:
                     "Kelola motor, riwayat servis, pengingat, dan pengeluaran.",
               ),
-              const SizedBox(height: 12),
-              _roleCard(
-                role: "owner",
-                icon: Icons.build,
-                color: const Color(0xFF1E3A8A),
-                title: "Mode Owner",
-                subtitle:
-                    "Kelola inventaris, stok, transaksi, dan laporan bengkel.",
-              ),
+              if (widget.user.isOwner) ...[
+                const SizedBox(height: 12),
+                _roleCard(
+                  role: "owner",
+                  icon: Icons.build,
+                  color: const Color(0xFF1E3A8A),
+                  title: "Mode Owner",
+                  subtitle:
+                      "Kelola inventaris, stok, transaksi, dan laporan bengkel.",
+                ),
+              ],
             ],
           ),
         ),

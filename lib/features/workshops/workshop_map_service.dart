@@ -21,7 +21,7 @@ class WorkshopSearchFilter {
     this.maxDistanceMeters,
     this.refLat,
     this.refLng,
-    this.limit = 25,
+    this.limit = 100,
     this.offset = 0,
   });
 
@@ -173,20 +173,72 @@ class WorkshopMapService {
     return WorkshopModel.fromJson(row);
   }
 
-  /// Mengambil bengkel milik Owner.
-  Future<WorkshopModel?> getOwnWorkshop(String ownerId) async {
+  /// Mengambil seluruh daftar bengkel milik Owner.
+  Future<List<WorkshopModel>> getOwnWorkshops(
+    String ownerId, {
+    bool onlyActive = true,
+  }) async {
     final client = _client;
-    if (client == null) return null;
+    if (client == null) return const <WorkshopModel>[];
 
-    final row = await client
+    var query = client.from('workshops').select().eq('owner_id', ownerId);
+    if (onlyActive) {
+      query = query.eq('is_active', true);
+    }
+
+    final rows = await query.order('created_at', ascending: true);
+    return rows.map(WorkshopModel.fromJson).toList();
+  }
+
+  /// Mengambil bengkel utama milik Owner (bengkel aktif pertama jika ada banyak).
+  Future<WorkshopModel?> getOwnWorkshop(String ownerId) async {
+    final list = await getOwnWorkshops(ownerId, onlyActive: true);
+    if (list.isEmpty) return null;
+    return list.first;
+  }
+
+  /// Mengaktifkan atau menonaktifkan lokasi bengkel milik Owner.
+  Future<void> setWorkshopActive({
+    required String workshopId,
+    required bool isActive,
+  }) async {
+    final client = _client;
+    if (client == null) {
+      throw const WorkshopMapServiceException('Supabase belum terkonfigurasi.');
+    }
+    final currentUser = client.auth.currentUser;
+    if (currentUser == null) {
+      throw const WorkshopMapServiceException(
+        'Sesi Supabase tidak ditemukan. Silakan login kembali.',
+      );
+    }
+    await client
         .from('workshops')
-        .select()
-        .eq('owner_id', ownerId)
-        .eq('is_active', true)
-        .maybeSingle();
+        .update({
+          'is_active': isActive,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        })
+        .eq('id', workshopId)
+        .eq('owner_id', currentUser.id);
+  }
 
-    if (row == null) return null;
-    return WorkshopModel.fromJson(row);
+  /// Menghapus lokasi bengkel milik Owner.
+  Future<void> deleteWorkshop(String workshopId) async {
+    final client = _client;
+    if (client == null) {
+      throw const WorkshopMapServiceException('Supabase belum terkonfigurasi.');
+    }
+    final currentUser = client.auth.currentUser;
+    if (currentUser == null) {
+      throw const WorkshopMapServiceException(
+        'Sesi Supabase tidak ditemukan. Silakan login kembali.',
+      );
+    }
+    await client
+        .from('workshops')
+        .delete()
+        .eq('id', workshopId)
+        .eq('owner_id', currentUser.id);
   }
 
   /// Memperbarui profil bengkel milik Owner.

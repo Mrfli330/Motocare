@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:motocare/data/models/reminder_model.dart';
 import 'package:motocare/data/models/user_model.dart';
+import 'package:motocare/data/repositories/maintenance_repository.dart';
 import 'package:motocare/data/repositories/reminder_repository.dart';
 import 'package:motocare/logic/reminder_calculator.dart';
 import 'package:motocare/services/notification_service.dart';
@@ -23,13 +24,26 @@ class ReminderDetailScreen extends StatefulWidget {
 
 class _ReminderDetailScreenState extends State<ReminderDetailScreen> {
   final ReminderRepository _repo = ReminderRepository.instance;
+  final MaintenanceRepository _maintenanceRepo = MaintenanceRepository();
   late ReminderModel _reminder;
+  int? _currentOdometer;
   bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
     _reminder = widget.reminder;
+    _loadCurrentOdometer();
+  }
+
+  Future<void> _loadCurrentOdometer() async {
+    final userId = widget.user.id;
+    if (userId == null) return;
+    try {
+      final lastOdo = await _maintenanceRepo.getLastWithOdometer(userId);
+      if (!mounted) return;
+      setState(() => _currentOdometer = lastOdo?.odometer);
+    } catch (_) {}
   }
 
   Color _getStatusColor(String status) {
@@ -149,7 +163,10 @@ class _ReminderDetailScreenState extends State<ReminderDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final status = ReminderCalculator.calculateStatus(_reminder);
+    final status = ReminderCalculator.calculateStatus(
+      _reminder,
+      currentOdometer: _currentOdometer,
+    );
     final statusColor = _getStatusColor(status);
 
     return Scaffold(
@@ -285,9 +302,7 @@ class _ReminderDetailScreenState extends State<ReminderDetailScreen> {
                           const SizedBox(height: 4),
                           Text(
                             _reminder.createdAt.isNotEmpty
-                                ? Formatters.formatDate(
-                                    _reminder.createdAt.split('T')[0],
-                                  )
+                                ? Formatters.formatDate(_reminder.createdAt)
                                 : '-',
                             style: const TextStyle(
                               fontSize: 14,

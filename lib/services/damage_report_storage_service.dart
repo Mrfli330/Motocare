@@ -13,7 +13,8 @@ class DamageReportStorageService {
   static const _bucket = 'damage-reports';
 
   final SupabaseClient? _clientOverride;
-  DamageReportStorageService({this._clientOverride});
+  DamageReportStorageService({SupabaseClient? clientOverride})
+      : _clientOverride = clientOverride;
 
   SupabaseClient? get _client =>
       _clientOverride ?? SupabaseService.instance?.client;

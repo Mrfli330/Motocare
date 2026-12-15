@@ -31,6 +31,43 @@ void main() {
       expect(c.id, 'conv-2');
       expect(c.updatedAt, isNull);
     });
+
+    test('parse profile email dan lastMessage dari nested messages', () {
+      final c = ConversationModel.fromJson(const {
+        'id': 'conv-3',
+        'user_id': 'user-1',
+        'workshop_id': 'workshop-1',
+        'created_at': '2026-12-08T10:00:00Z',
+        'profiles': {
+          'full_name': 'Budi',
+          'email': 'budi@test.com',
+        },
+        'workshops': {'name': 'Bengkel Maju'},
+        'messages': [
+          {
+            'id': 'm1',
+            'sender_id': 'user-1',
+            'message': 'Pesan lama',
+            'is_read': true,
+            'created_at': '2026-12-08T10:01:00Z',
+          },
+          {
+            'id': 'm2',
+            'sender_id': 'owner-1',
+            'message': 'Balasan terbaru',
+            'is_read': false,
+            'created_at': '2026-12-08T10:05:00Z',
+          },
+        ],
+      });
+
+      expect(c.userName, 'Budi');
+      expect(c.userEmail, 'budi@test.com');
+      expect(c.workshopName, 'Bengkel Maju');
+      expect(c.messageCount, 2);
+      expect(c.lastMessage, 'Balasan terbaru');
+      expect(c.lastMessageSenderId, 'owner-1');
+    });
   });
 
   group('ConversationModel.toInsertMap', () {

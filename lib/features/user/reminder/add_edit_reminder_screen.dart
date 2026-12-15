@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:motocare/data/models/motorcycle_model.dart';
 import 'package:motocare/data/models/user_model.dart';
 import 'package:motocare/data/models/reminder_model.dart';
+import 'package:motocare/data/repositories/maintenance_repository.dart';
+import 'package:motocare/data/repositories/motorcycle_repository.dart';
 import 'package:motocare/data/repositories/reminder_repository.dart';
 import 'package:motocare/logic/reminder_calculator.dart';
 import 'package:motocare/services/notification_service.dart';
@@ -18,12 +21,16 @@ class AddEditReminderScreen extends StatefulWidget {
 class _AddEditReminderScreenState extends State<AddEditReminderScreen> {
   final _formKey = GlobalKey<FormState>();
   final ReminderRepository _repo = ReminderRepository.instance;
+  final MotorcycleRepository _motoRepo = MotorcycleRepository();
+  final MaintenanceRepository _maintenanceRepo = MaintenanceRepository();
 
   late TextEditingController _titleController;
   late TextEditingController _descriptionController;
   late TextEditingController _dateController;
   late TextEditingController _odometerController;
   late String _reminderType; // 'date' atau 'odometer'
+  String? _selectedMotorcycleId;
+  List<MotorcycleModel> _motorcycles = const [];
   bool _isLoading = false;
 
   bool get _isEditing => widget.reminder != null;
@@ -58,6 +65,17 @@ class _AddEditReminderScreenState extends State<AddEditReminderScreen> {
         ),
       );
     }
+    _selectedMotorcycleId = widget.reminder?.motorcycleId;
+    _loadMotorcycles();
+  }
+
+  Future<void> _loadMotorcycles() async {
+    if (!_motoRepo.isOnline) return;
+    try {
+      final list = await _motoRepo.listMine();
+      if (!mounted) return;
+      setState(() => _motorcycles = list);
+    } catch (_) {}
   }
 
   @override
@@ -104,10 +122,14 @@ class _AddEditReminderScreenState extends State<AddEditReminderScreen> {
           : Formatters.parseNumber(_odometerController.text.trim());
       final description = _descriptionController.text.trim();
 
-      // Susun model sementara untuk menghitung status dari tanggal target.
+      // Susun model sementara untuk menghitung status dari tanggal atau odometer target.
+      final lastOdoRecord = await _maintenanceRepo.getLastWithOdometer(
+        widget.user.id!,
+      );
       final draft = ReminderModel(
         id: widget.reminder?.id,
         userId: widget.user.id!,
+        motorcycleId: _selectedMotorcycleId,
         title: _titleController.text.trim(),
         description: description.isEmpty ? null : description,
         targetDate: targetDate,
@@ -115,11 +137,15 @@ class _AddEditReminderScreenState extends State<AddEditReminderScreen> {
         status: widget.reminder?.status ?? 'Akan Datang',
         createdAt: widget.reminder?.createdAt ?? now,
       );
-      final status = ReminderCalculator.calculateStatus(draft);
+      final status = ReminderCalculator.calculateStatus(
+        draft,
+        currentOdometer: lastOdoRecord?.odometer,
+      );
 
       final reminder = ReminderModel(
         id: widget.reminder?.id,
         userId: widget.user.id!,
+        motorcycleId: _selectedMotorcycleId,
         title: _titleController.text.trim(),
         description: description.isEmpty ? null : description,
         targetDate: targetDate,
@@ -246,6 +272,31 @@ class _AddEditReminderScreenState extends State<AddEditReminderScreen> {
                       ? "Masukkan judul pengingat"
                       : null,
                 ),
+                if (_motorcycles.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<String?>(
+                    initialValue: _motorcycles.any((m) => m.id == _selectedMotorcycleId)
+                        ? _selectedMotorcycleId
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: "Kendaraan (Opsional)",
+                      prefixIcon: Icon(Icons.two_wheeler),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text("Tidak ditentukan"),
+                      ),
+                      ..._motorcycles.map(
+                        (m) => DropdownMenuItem<String?>(
+                          value: m.id,
+                          child: Text("${m.displayName} (${m.licensePlate})"),
+                        ),
+                      ),
+                    ],
+                    onChanged: (val) => setState(() => _selectedMotorcycleId = val),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _descriptionController,

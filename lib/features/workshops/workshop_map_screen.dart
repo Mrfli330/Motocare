@@ -10,10 +10,16 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:motocare/data/models/user_model.dart';
 import 'package:motocare/data/models/workshop_model.dart';
+import 'package:motocare/data/repositories/conversation_repository.dart';
+import 'package:motocare/features/chat/chat_screen.dart';
+import 'package:motocare/features/user/booking/booking_form_screen.dart';
+import 'package:motocare/features/user/booking/booking_list_user_screen.dart';
 import 'package:motocare/features/workshops/location_service.dart';
 import 'package:motocare/features/workshops/map_config.dart';
 import 'package:motocare/features/workshops/routing_service.dart';
 import 'package:motocare/features/workshops/workshop_map_service.dart';
+import 'package:motocare/services/mode_service.dart';
+import 'package:motocare/services/supabase_service.dart';
 
 /// Halaman pencarian bengkel dari Supabase dengan peta OpenStreetMap.
 class WorkshopMapScreen extends StatefulWidget {
@@ -593,23 +599,155 @@ class _WorkshopDetailCard extends StatelessWidget {
     required this.onClose,
   });
 
-  Future<void> _openNavigation() async {
+  Future<void> _openNavigation(BuildContext context) async {
     final lat = workshop.latitude;
     final lng = workshop.longitude;
 
-    if (lat == null || lng == null) return;
+    final isValid = lat != null &&
+        lng != null &&
+        lat.isFinite &&
+        lng.isFinite &&
+        lat >= -90 &&
+        lat <= 90 &&
+        lng >= -180 &&
+        lng <= 180;
+    if (!isValid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Koordinat bengkel tidak valid.')),
+      );
+      return;
+    }
 
-    final url = buildRoutingUrl(
-      startLat: userLocation?.latitude,
-      startLng: userLocation?.longitude,
-      endLat: lat,
-      endLng: lng,
+    var startLat = userLocation?.latitude;
+    var startLng = userLocation?.longitude;
+    if (startLat == null || startLng == null) {
+      final last = await LocationService.instance.getLastKnownPosition();
+      startLat = last?.latitude;
+      startLng = last?.longitude;
+    }
+
+    bool launched = false;
+    try {
+      final geoUri = buildGeoNavigationUri(lat, lng, label: workshop.name);
+      launched = await launchUrl(geoUri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+
+    final osmUri = Uri.parse(
+      buildOsmDirectionsUrl(
+        startLat: startLat,
+        startLng: startLng,
+        endLat: lat,
+        endLng: lng,
+      ),
     );
 
-    await launchUrl(
-      Uri.parse(url),
-      mode: LaunchMode.externalApplication,
+    if (!launched) {
+      try {
+        launched = await launchUrl(osmUri, mode: LaunchMode.externalApplication);
+      } catch (_) {
+        launched = false;
+      }
+    }
+
+    if (!launched) {
+      try {
+        launched = await launchUrl(osmUri, mode: LaunchMode.platformDefault);
+      } catch (_) {
+        launched = false;
+      }
+    }
+
+    if (!launched && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Gagal membuka navigasi. Pastikan aplikasi peta atau browser tersedia.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<String?> _resolveOnlineUserId() async {
+    final live = SupabaseService.instance?.client.auth.currentUser?.id;
+    if (live != null && live.isNotEmpty) return live;
+    return ModeService.instance.getOnlineUserId();
+  }
+
+  Future<void> _openBooking(BuildContext context) async {
+    final onlineUserId = await _resolveOnlineUserId();
+    if (!context.mounted) return;
+    if (onlineUserId == null || onlineUserId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Login online terlebih dahulu untuk membuat booking.'),
+        ),
+      );
+      return;
+    }
+    final created = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => BookingFormScreen(
+          userId: onlineUserId,
+          workshopId: workshop.id,
+        ),
+      ),
     );
+    if (created == true && context.mounted) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => BookingListUserScreen(userId: onlineUserId),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openChat(BuildContext context) async {
+    final onlineUserId = await _resolveOnlineUserId();
+    if (!context.mounted) return;
+    if (onlineUserId == null || onlineUserId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Login online terlebih dahulu untuk memulai chat.'),
+        ),
+      );
+      return;
+    }
+    if (workshop.ownerId == onlineUserId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Anda adalah pemilik bengkel ini. Gunakan Mode Owner untuk membalas chat pelanggan.',
+          ),
+        ),
+      );
+      return;
+    }
+    try {
+      final conv = await ConversationRepository().getOrCreate(
+        userId: onlineUserId,
+        workshopId: workshop.id,
+      );
+      if (!context.mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            conversationId: conv.id,
+            currentUserId: onlineUserId,
+            title: 'Chat: ${workshop.name}',
+            peerName: workshop.name,
+            peerSubtitle: 'Bengkel',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal membuka chat bengkel: $e')),
+      );
+    }
   }
 
   @override
@@ -679,15 +817,31 @@ class _WorkshopDetailCard extends StatelessWidget {
                       ),
                     ),
 
-                  if (workshop.hasCoordinates)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: ElevatedButton.icon(
-                        onPressed: _openNavigation,
-                        icon: const Icon(Icons.navigation),
-                        label: const Text('Navigasi'),
-                      ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (workshop.hasCoordinates)
+                          ElevatedButton.icon(
+                            onPressed: () => _openNavigation(context),
+                            icon: const Icon(Icons.navigation),
+                            label: const Text('Navigasi'),
+                          ),
+                        FilledButton.tonalIcon(
+                          onPressed: () => _openBooking(context),
+                          icon: const Icon(Icons.event_available),
+                          label: const Text('Booking'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _openChat(context),
+                          icon: const Icon(Icons.chat_bubble_outline),
+                          label: const Text('Chat'),
+                        ),
+                      ],
                     ),
+                  ),
                 ],
               ),
             ),

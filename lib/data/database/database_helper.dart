@@ -61,7 +61,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 12,
+      version: 13,
       onCreate: _createDB,
       onUpgrade: _onUpgrade,
       onConfigure: _onConfigure,
@@ -92,6 +92,7 @@ class DatabaseHelper {
       CREATE TABLE maintenance_records (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
+        motorcycle_id TEXT,
         service_type TEXT NOT NULL,
         title TEXT,
         service_date TEXT NOT NULL,
@@ -152,6 +153,7 @@ class DatabaseHelper {
       CREATE TABLE reminders (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
+        motorcycle_id TEXT,
         title TEXT NOT NULL,
         description TEXT,
         target_date TEXT,
@@ -489,6 +491,35 @@ class DatabaseHelper {
         if (!deviceCols12.contains("last_failed_at")) {
           await db.execute(
             "ALTER TABLE user_devices ADD COLUMN last_failed_at TEXT",
+          );
+        }
+      }
+    }
+    if (oldVersion < 13) {
+      final mrTable = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='maintenance_records'",
+      );
+      if (mrTable.isNotEmpty) {
+        final mrCols13 = (await db.rawQuery(
+          "PRAGMA table_info(maintenance_records)",
+        )).map((r) => r["name"] as String).toSet();
+        if (!mrCols13.contains("motorcycle_id")) {
+          await db.execute(
+            "ALTER TABLE maintenance_records ADD COLUMN motorcycle_id TEXT",
+          );
+        }
+      }
+
+      final remTable = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='reminders'",
+      );
+      if (remTable.isNotEmpty) {
+        final remCols13 = (await db.rawQuery(
+          "PRAGMA table_info(reminders)",
+        )).map((r) => r["name"] as String).toSet();
+        if (!remCols13.contains("motorcycle_id")) {
+          await db.execute(
+            "ALTER TABLE reminders ADD COLUMN motorcycle_id TEXT",
           );
         }
       }

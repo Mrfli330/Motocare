@@ -4,14 +4,13 @@ import "package:motocare/data/repositories/booking_repository.dart";
 import "package:motocare/features/workshops/workshop_map_service.dart";
 import "package:motocare/utils/formatters.dart";
 
-/// Layar Owner melihat & merespons booking masuk ke bengkelnya.
+/// Layar Owner melihat & memproses booking masuk ke bengkelnya.
 class BookingListOwnerScreen extends StatefulWidget {
   final String ownerId;
   const BookingListOwnerScreen({super.key, required this.ownerId});
 
   @override
-  State<BookingListOwnerScreen> createState() =>
-      _BookingListOwnerScreenState();
+  State<BookingListOwnerScreen> createState() => _BookingListOwnerScreenState();
 }
 
 class _BookingListOwnerScreenState extends State<BookingListOwnerScreen> {
@@ -32,20 +31,25 @@ class _BookingListOwnerScreenState extends State<BookingListOwnerScreen> {
       _error = null;
     });
     try {
-      final ws = await WorkshopMapService(null).getOwnWorkshop(widget.ownerId);
-      if (ws == null) {
+      final workshops = await WorkshopMapService(null)
+          .getOwnWorkshops(widget.ownerId, onlyActive: false);
+      if (workshops.isEmpty) {
+        if (!mounted) return;
         setState(() {
           _bookings = [];
           _isLoading = false;
         });
         return;
       }
-      final rows = await _repo.listForWorkshop(ws.id);
+      final rows = await _repo
+          .listForWorkshops(workshops.map((w) => w.id).toList());
+      if (!mounted) return;
       setState(() {
         _bookings = rows;
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.toString();
         _isLoading = false;
@@ -53,19 +57,50 @@ class _BookingListOwnerScreenState extends State<BookingListOwnerScreen> {
     }
   }
 
+  String _shortId(String id) => id.length >= 8 ? id.substring(0, 8) : id;
+
+  String _formatDateTime(DateTime? dt) => Formatters.formatDateTime(dt);
+
   Future<void> _respond(BookingModel b, BookingStatus status) async {
+    if (!b.status.canTransitionTo(status)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Status ${b.status.label} tidak bisa diubah ke ${status.label}.',
+          ),
+        ),
+      );
+      return;
+    }
+
     DateTime? proposed;
     if (status == BookingStatus.rescheduleRequested) {
       final now = DateTime.now();
-      proposed = await showDatePicker(
+      final pickedDate = await showDatePicker(
         context: context,
         initialDate: b.scheduledDate ?? now.add(const Duration(days: 1)),
-        firstDate: now,
+        firstDate: DateTime(now.year, now.month, now.day),
         lastDate: now.add(const Duration(days: 90)),
         locale: const Locale('id', 'ID'),
       );
-      if (proposed == null) return;
+      if (pickedDate == null || !mounted) return;
+      final pickedTime = await showTimePicker(
+        context: context,
+        initialTime: b.scheduledDate != null
+            ? TimeOfDay.fromDateTime(b.scheduledDate!.toLocal())
+            : const TimeOfDay(hour: 9, minute: 0),
+      );
+      if (!mounted) return;
+      final time = pickedTime ?? const TimeOfDay(hour: 9, minute: 0);
+      proposed = DateTime(
+        pickedDate.year,
+        pickedDate.month,
+        pickedDate.day,
+        time.hour,
+        time.minute,
+      );
     }
+
     try {
       await _repo.updateStatus(
         bookingId: b.id,
@@ -132,7 +167,9 @@ class _BookingListOwnerScreenState extends State<BookingListOwnerScreen> {
                                     children: [
                                       Expanded(
                                         child: Text(
-                                          'Booking ${b.id.substring(0, 8)}',
+                                          b.customerName != null
+                                              ? '${b.customerName} • ${_shortId(b.id)}'
+                                              : 'Booking ${_shortId(b.id)}',
                                           style: const TextStyle(
                                             fontWeight: FontWeight.bold,
                                           ),
@@ -146,13 +183,34 @@ class _BookingListOwnerScreenState extends State<BookingListOwnerScreen> {
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 4),
+                                  if (b.workshopName != null &&
+                                      b.workshopName!.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 2),
+                                      child: Text(
+                                        'Bengkel: ${b.workshopName}',
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFF1E3A8A),
+                                        ),
+                                      ),
+                                    ),
+                                  if (b.motorcycleName != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: Text(
+                                        'Kendaraan: ${b.motorcycleName}',
+                                        style: const TextStyle(fontSize: 13),
+                                      ),
+                                    ),
+                                  const SizedBox(height: 2),
                                   Text(
-                                    'Jadwal: ${b.scheduledDate != null ? Formatters.formatDate(b.scheduledDate!.toIso8601String()) : '-'}',
+                                    'Jadwal: ${_formatDateTime(b.scheduledDate)}',
                                   ),
                                   if (b.proposedDate != null)
                                     Text(
-                                      'Reschedule: ${Formatters.formatDate(b.proposedDate!.toIso8601String())}',
+                                      'Reschedule: ${_formatDateTime(b.proposedDate)}',
                                       style: const TextStyle(
                                         color: Colors.orange,
                                       ),
@@ -197,6 +255,46 @@ class _BookingListOwnerScreenState extends State<BookingListOwnerScreen> {
                                           ),
                                         ),
                                       ],
+                                    ),
+                                  ] else if (b.status ==
+                                      BookingStatus.accepted) ...[
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: OutlinedButton(
+                                            onPressed: () => _respond(
+                                              b,
+                                              BookingStatus.cancelled,
+                                            ),
+                                            child: const Text('Batalkan'),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: FilledButton(
+                                            onPressed: () => _respond(
+                                              b,
+                                              BookingStatus.inProgress,
+                                            ),
+                                            child: const Text('Mulai Kerjakan'),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ] else if (b.status ==
+                                      BookingStatus.inProgress) ...[
+                                    const SizedBox(height: 12),
+                                    SizedBox(
+                                      width: double.infinity,
+                                      child: FilledButton.icon(
+                                        onPressed: () => _respond(
+                                          b,
+                                          BookingStatus.completed,
+                                        ),
+                                        icon: const Icon(Icons.check_circle),
+                                        label: const Text('Selesaikan Servis'),
+                                      ),
                                     ),
                                   ],
                                 ],

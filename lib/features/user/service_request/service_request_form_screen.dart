@@ -1,7 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
 import 'package:motocare/data/models/service_request_model.dart';
 import 'package:motocare/data/models/motorcycle_model.dart';
 import 'package:motocare/data/repositories/service_request_repository.dart';
@@ -35,6 +36,7 @@ class _ServiceRequestFormScreenState extends State<ServiceRequestFormScreen> {
   final _description = TextEditingController();
   final ServiceRequestRepository _repo = ServiceRequestRepository();
   final MotorcycleRepository _motoRepo = MotorcycleRepository();
+  final ImagePicker _imagePicker = ImagePicker();
 
   List<MotorcycleModel> _motorcycles = const <MotorcycleModel>[];
   String? _selectedMotorcycleId;
@@ -91,8 +93,9 @@ class _ServiceRequestFormScreenState extends State<ServiceRequestFormScreen> {
         ),
       );
       if (_photoPath != null && storageService.isOnline) {
-        final fileName =
-            'foto-${DateTime.now().millisecondsSinceEpoch}.jpg';
+        final rawExt = p.extension(_photoPath!).trim().toLowerCase();
+        final ext = (rawExt.isNotEmpty && rawExt.length <= 5) ? rawExt : '.jpg';
+        final fileName = 'foto-${DateTime.now().millisecondsSinceEpoch}$ext';
         final path =
             DamageReportStorageService.serviceRequestPath(
               widget.userId,
@@ -119,14 +122,21 @@ class _ServiceRequestFormScreenState extends State<ServiceRequestFormScreen> {
     }
   }
 
-  Future<void> _pickPhoto() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.image,
-      dialogTitle: 'Pilih foto kerusakan',
-    );
-    final path = result?.files.singleOrNull?.path;
-    if (path == null) return;
-    setState(() => _photoPath = path);
+  Future<void> _pickPhoto(ImageSource source) async {
+    try {
+      final picked = await _imagePicker.pickImage(
+        source: source,
+        imageQuality: 80,
+        maxWidth: 1600,
+      );
+      if (picked == null || !mounted) return;
+      setState(() => _photoPath = picked.path);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengambil foto: $e')),
+      );
+    }
   }
 
   @override
@@ -184,13 +194,59 @@ class _ServiceRequestFormScreenState extends State<ServiceRequestFormScreen> {
                             : null,
                       ),
                       const SizedBox(height: 16),
-                      OutlinedButton.icon(
-                        onPressed: _pickPhoto,
-                        icon: const Icon(Icons.attach_file),
-                        label: Text(
-                          _photoPath == null ? 'Tambah Foto' : 'Foto Dipilih',
+                      const Text(
+                        'Foto Kondisi Motor (Opsional)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _saving
+                                  ? null
+                                  : () => _pickPhoto(ImageSource.camera),
+                              icon: const Icon(Icons.camera_alt),
+                              label: const Text('Kamera'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _saving
+                                  ? null
+                                  : () => _pickPhoto(ImageSource.gallery),
+                              icon: const Icon(Icons.photo_library),
+                              label: const Text('Galeri'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_photoPath != null) ...[
+                        const SizedBox(height: 12),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.file(
+                            File(_photoPath!),
+                            height: 180,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: _saving
+                                ? null
+                                : () => setState(() => _photoPath = null),
+                            icon: const Icon(Icons.delete_outline, size: 18),
+                            label: const Text('Hapus Foto'),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 24),
                       ElevatedButton.icon(
                         onPressed: _saving ? null : _save,

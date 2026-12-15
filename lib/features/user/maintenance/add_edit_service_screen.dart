@@ -1,7 +1,9 @@
 import "package:flutter/material.dart";
+import "package:motocare/data/models/motorcycle_model.dart";
 import "package:motocare/data/models/user_model.dart";
 import "package:motocare/data/models/maintenance_record_model.dart";
 import "package:motocare/data/repositories/maintenance_repository.dart";
+import "package:motocare/data/repositories/motorcycle_repository.dart";
 import "package:motocare/core/constants/service_types.dart";
 import "package:motocare/utils/formatters.dart";
 
@@ -18,8 +20,11 @@ class AddEditServiceScreen extends StatefulWidget {
 class _AddEditServiceScreenState extends State<AddEditServiceScreen> {
   final _formKey = GlobalKey<FormState>();
   final MaintenanceRepository _repo = MaintenanceRepository();
+  final MotorcycleRepository _motoRepo = MotorcycleRepository();
 
   late String _serviceType;
+  String? _selectedMotorcycleId;
+  List<MotorcycleModel> _motorcycles = const [];
   late TextEditingController _dateController;
   late TextEditingController _odometerController;
   late TextEditingController _costController;
@@ -63,6 +68,19 @@ class _AddEditServiceScreenState extends State<AddEditServiceScreen> {
     );
 
     _notesController = TextEditingController(text: widget.record?.notes ?? "");
+    _selectedMotorcycleId = widget.record?.motorcycleId;
+    _loadMotorcycles();
+  }
+
+  Future<void> _loadMotorcycles() async {
+    if (!_motoRepo.isOnline) return;
+    try {
+      final list = await _motoRepo.listMine();
+      if (!mounted) return;
+      setState(() => _motorcycles = list);
+    } catch (_) {
+      // Tetap bekerja tanpa dropdown kendaraan bila offline.
+    }
   }
 
   String _convertIsoToDisplay(String isoDate) {
@@ -96,6 +114,7 @@ class _AddEditServiceScreenState extends State<AddEditServiceScreen> {
       if (widget.record == null) {
         final record = MaintenanceRecord(
           userId: widget.user.id!,
+          motorcycleId: _selectedMotorcycleId,
           serviceType: _serviceType,
           serviceDate: isoDate,
           odometer: Formatters.parseNumber(_odometerController.text.trim()),
@@ -108,6 +127,7 @@ class _AddEditServiceScreenState extends State<AddEditServiceScreen> {
         await _repo.insert(record);
       } else {
         final updated = widget.record!.copyWith(
+          motorcycleId: _selectedMotorcycleId,
           serviceType: _serviceType,
           serviceDate: isoDate,
           odometer: Formatters.parseNumber(_odometerController.text.trim()),
@@ -161,6 +181,31 @@ class _AddEditServiceScreenState extends State<AddEditServiceScreen> {
                   }).toList(),
                   onChanged: (val) => setState(() => _serviceType = val!),
                 ),
+                if (_motorcycles.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<String?>(
+                    initialValue: _motorcycles.any((m) => m.id == _selectedMotorcycleId)
+                        ? _selectedMotorcycleId
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: "Kendaraan (Opsional)",
+                      prefixIcon: Icon(Icons.two_wheeler),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text("Tidak ditentukan"),
+                      ),
+                      ..._motorcycles.map(
+                        (m) => DropdownMenuItem<String?>(
+                          value: m.id,
+                          child: Text("${m.displayName} (${m.licensePlate})"),
+                        ),
+                      ),
+                    ],
+                    onChanged: (val) => setState(() => _selectedMotorcycleId = val),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _dateController,

@@ -5,7 +5,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 /// Repository laporan kerusakan User — Supabase `public.service_requests`.
 class ServiceRequestRepository {
   final SupabaseClient? _clientOverride;
-  ServiceRequestRepository({this._clientOverride});
+  ServiceRequestRepository({SupabaseClient? clientOverride})
+      : _clientOverride = clientOverride;
 
   SupabaseClient? get _client =>
       _clientOverride ?? SupabaseService.instance?.client;
@@ -29,6 +30,22 @@ class ServiceRequestRepository {
         .from('service_requests')
         .select()
         .eq('workshop_id', workshopId)
+        .order('created_at', ascending: false);
+    return rows.map(ServiceRequestModel.fromJson).toList();
+  }
+
+  /// Daftar laporan kerusakan untuk seluruh cabang bengkel milik Owner.
+  Future<List<ServiceRequestModel>> listForWorkshops(
+    List<String> workshopIds,
+  ) async {
+    final client = _client;
+    if (client == null || workshopIds.isEmpty) {
+      return const <ServiceRequestModel>[];
+    }
+    final rows = await client
+        .from('service_requests')
+        .select()
+        .inFilter('workshop_id', workshopIds)
         .order('created_at', ascending: false);
     return rows.map(ServiceRequestModel.fromJson).toList();
   }
@@ -62,6 +79,23 @@ class ServiceRequestRepository {
       'file_path': filePath,
       'file_type': fileType,
     });
+  }
+
+  /// Ambil daftar path lampiran foto pada bucket `damage-reports` untuk
+  /// satu laporan kerusakan.
+  Future<List<String>> listAttachments(String serviceRequestId) async {
+    final client = _client;
+    if (client == null) return const <String>[];
+    final rows = await client
+        .from('request_attachments')
+        .select('file_path')
+        .eq('service_request_id', serviceRequestId)
+        .order('created_at', ascending: true);
+    return rows
+        .map((r) => r['file_path'] as String?)
+        .whereType<String>()
+        .where((p) => p.isNotEmpty)
+        .toList();
   }
 
   Future<void> updateStatus(String id, String status) async {

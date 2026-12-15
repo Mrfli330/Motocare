@@ -82,10 +82,28 @@ class _InventoryListOnlineScreenState
             }
             if (authUser != null) {
               ownerId = authUser.id;
+              List<String> resolvedRoles = List<String>.from(widget.owner.roles);
+              try {
+                final profile = await sb.client
+                    .from('profiles')
+                    .select('roles')
+                    .eq('id', authUser.id)
+                    .maybeSingle();
+                final rawRoles = profile?['roles'] as String?;
+                if (rawRoles != null && rawRoles.trim().isNotEmpty) {
+                  resolvedRoles = rawRoles
+                      .split(',')
+                      .map((e) => e.trim())
+                      .where((e) => e.isNotEmpty)
+                      .toList();
+                }
+              } catch (_) {
+                // Fallback ke roles milik widget.owner bila profil belum terbaca.
+              }
               await ModeService.instance.saveOnlineSession(
                 userId: authUser.id,
                 email: authUser.email ?? '',
-                roles: const ['owner'],
+                roles: resolvedRoles,
               );
             }
           }

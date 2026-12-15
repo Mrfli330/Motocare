@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:motocare/features/auth/screens/splash_screen.dart';
 import 'package:motocare/core/theme/app_theme.dart';
 import 'package:motocare/services/notification_service.dart';
@@ -115,6 +116,15 @@ class MotoCareApp extends StatelessWidget {
       title: 'MotoCare',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale('id', 'ID'),
+        Locale('en', 'US'),
+      ],
       home: const SplashScreen(),
     );
   }

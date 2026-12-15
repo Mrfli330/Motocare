@@ -1,8 +1,11 @@
 import "package:flutter/material.dart";
-import "package:motocare/data/models/user_model.dart";
 import "package:motocare/data/models/inventory_item_model.dart";
+import "package:motocare/data/models/inventory_model.dart";
 import "package:motocare/data/models/stock_transaction_model.dart";
+import "package:motocare/data/models/user_model.dart";
 import "package:motocare/data/repositories/inventory_repository.dart";
+import "package:motocare/data/repositories/supabase_inventory_repository.dart";
+import "package:motocare/features/owner/owner_inventory_adapter.dart";
 import "package:motocare/services/notification_service.dart";
 import "package:motocare/utils/formatters.dart";
 
@@ -17,6 +20,13 @@ class StockTransactionsScreen extends StatefulWidget {
 
 class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
   final InventoryRepository _repo = InventoryRepository();
+  final SupabaseInventoryRepository _onlineRepo = SupabaseInventoryRepository();
+
+  bool _isOnlineMode = false;
+  String? _workshopId;
+  List<InventoryModel> _onlineItems = [];
+  List<StockTransactionModel> _onlineTransactions = [];
+
   List<StockTransaction> _transactions = [];
   List<InventoryItem> _items = [];
   bool _isLoading = true;
@@ -31,27 +41,134 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
     try {
-      final items = await _repo.getAll(widget.owner.id!);
+      final onlineBundle = await OwnerInventoryAdapter.loadOnlineBundle(
+        fallbackOwnerId: widget.owner.id ?? 0,
+        repository: _onlineRepo,
+      );
+      if (onlineBundle != null) {
+        final filteredOnlineTx = _selectedType == null
+            ? onlineBundle.onlineTransactions
+            : onlineBundle.onlineTransactions.where((tx) {
+                if (_selectedType == "IN") {
+                  return tx.transactionType == StockTransactionType.inFlow;
+                }
+                if (_selectedType == "OUT") {
+                  return tx.transactionType == StockTransactionType.outFlow;
+                }
+                return true;
+              }).toList();
+        if (!mounted) return;
+        setState(() {
+          _isOnlineMode = true;
+          _workshopId = onlineBundle.workshopId;
+          _onlineItems = onlineBundle.onlineItems;
+          _onlineTransactions = filteredOnlineTx;
+          _items = onlineBundle.mappedItems;
+          _transactions = onlineBundle.mappedTransactions;
+          _isLoading = false;
+        });
+        return;
+      }
+
+      final ownerId = widget.owner.id;
+      if (ownerId == null) {
+        if (!mounted) return;
+        setState(() {
+          _isOnlineMode = false;
+          _items = [];
+          _transactions = [];
+          _isLoading = false;
+        });
+        return;
+      }
+
+      final items = await _repo.getAll(ownerId);
       final transactions = await _repo.getTransactions(
-        widget.owner.id!,
+        ownerId,
         type: _selectedType,
       );
+      if (!mounted) return;
       setState(() {
+        _isOnlineMode = false;
+        _workshopId = null;
+        _onlineItems = [];
+        _onlineTransactions = [];
         _items = items;
         _transactions = transactions;
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memuat transaksi: $e')),
+      );
     }
   }
 
   InventoryItem? _getItemById(int id) {
     try {
       return _items.firstWhere((item) => item.id == id);
-    } catch (e) {
+    } catch (_) {
       return null;
     }
+  }
+
+  InventoryModel? _getOnlineItemById(String id) {
+    try {
+      return _onlineItems.firstWhere((item) => item.id == id);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _deleteOnlineTransaction(StockTransactionModel tx) async {
+    final item = _getOnlineItemById(tx.inventoryId);
+    final itemName = item?.itemName ?? "Barang Tidak Dikenal";
+    final typeLabel =
+        tx.transactionType == StockTransactionType.inFlow ? "IN" : "OUT";
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Hapus Transaksi'),
+        content: Text(
+          'Apakah Anda yakin ingin menghapus transaksi ini?\n\n'
+          'Barang: $itemName\n'
+          'Jenis: $typeLabel\n'
+          'Jumlah: ${tx.quantity}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              final nav = Navigator.of(dialogContext);
+              try {
+                await _onlineRepo.deleteTransaction(tx);
+                if (!mounted) return;
+                nav.pop();
+                _loadData();
+                messenger.showSnackBar(
+                  const SnackBar(content: Text('Transaksi berhasil dihapus')),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                nav.pop();
+                messenger.showSnackBar(
+                  SnackBar(content: Text('Gagal menghapus: $e')),
+                );
+              }
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _deleteTransaction(StockTransaction tx) async {
@@ -60,7 +177,7 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
 
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('Hapus Transaksi'),
         content: Text(
           'Apakah Anda yakin ingin menghapus transaksi ini?\n\n'
@@ -70,13 +187,13 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Batal'),
           ),
           ElevatedButton(
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
-              final nav = Navigator.of(context);
+              final nav = Navigator.of(dialogContext);
               try {
                 await _repo.deleteTransaction(tx.id!, widget.owner.id!);
                 if (!mounted) return;
@@ -89,7 +206,7 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
                 if (!mounted) return;
                 nav.pop();
                 messenger.showSnackBar(
-                  SnackBar(content: Text('Gagal menghapus: ${e.toString()}')),
+                  SnackBar(content: Text('Gagal menghapus: $e')),
                 );
               }
             },
@@ -103,6 +220,7 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
 
   void _showStockDialog(String type) {
     InventoryItem? selectedItem;
+    InventoryModel? selectedOnlineItem;
     final quantityController = TextEditingController();
     final dateController = TextEditingController(
       text: DateTime.now().toIso8601String().split("T")[0],
@@ -120,22 +238,36 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DropdownButtonFormField<InventoryItem>(
-                    initialValue: selectedItem,
-                    decoration: const InputDecoration(
-                      labelText: "Pilih Barang",
+                  if (_isOnlineMode)
+                    DropdownButtonFormField<InventoryModel>(
+                      initialValue: selectedOnlineItem,
+                      decoration: const InputDecoration(
+                        labelText: "Pilih Barang",
+                      ),
+                      items: _onlineItems.map((item) {
+                        return DropdownMenuItem(
+                          value: item,
+                          child: Text("${item.itemName} (Stok: ${item.stock})"),
+                        );
+                      }).toList(),
+                      onChanged: (val) =>
+                          setDialogState(() => selectedOnlineItem = val),
+                    )
+                  else
+                    DropdownButtonFormField<InventoryItem>(
+                      initialValue: selectedItem,
+                      decoration: const InputDecoration(
+                        labelText: "Pilih Barang",
+                      ),
+                      items: _items.map((item) {
+                        return DropdownMenuItem(
+                          value: item,
+                          child: Text("${item.itemName} (Stok: ${item.stock})"),
+                        );
+                      }).toList(),
+                      onChanged: (val) =>
+                          setDialogState(() => selectedItem = val),
                     ),
-                    items: _items.map((item) {
-                      return DropdownMenuItem(
-                        value: item,
-                        child: Text("${item.itemName} (Stok: ${item.stock})"),
-                      );
-                    }).toList(),
-                    onChanged: (val) =>
-                        setDialogState(() => selectedItem = val),
-                    validator: (val) =>
-                        val == null ? "Pilih barang terlebih dahulu" : null,
-                  ),
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: quantityController,
@@ -161,13 +293,21 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context),
+                onPressed: () => Navigator.pop(dialogContext),
                 child: const Text("Batal"),
               ),
               ElevatedButton(
                 onPressed: () async {
-                  if (selectedItem == null) {
-                    ScaffoldMessenger.of(context).showSnackBar(
+                  if (_isOnlineMode && selectedOnlineItem == null) {
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text("Pilih barang terlebih dahulu"),
+                      ),
+                    );
+                    return;
+                  }
+                  if (!_isOnlineMode && selectedItem == null) {
+                    messenger.showSnackBar(
                       const SnackBar(
                         content: Text("Pilih barang terlebih dahulu"),
                       ),
@@ -176,7 +316,7 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
                   }
                   final qty = Formatters.parseNumber(quantityController.text);
                   if (qty <= 0) {
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    messenger.showSnackBar(
                       const SnackBar(
                         content: Text("Masukkan jumlah yang valid"),
                       ),
@@ -185,41 +325,73 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
                   }
 
                   try {
-                    if (type == "IN") {
-                      await _repo.stockIn(
-                        inventoryId: selectedItem!.id!,
-                        ownerId: widget.owner.id!,
-                        quantity: qty,
-                        date: dateController.text.trim(),
-                        notes: notesController.text.trim().isEmpty
-                            ? null
-                            : notesController.text.trim(),
+                    if (_isOnlineMode) {
+                      final txType = type == "IN"
+                          ? StockTransactionType.inFlow
+                          : StockTransactionType.outFlow;
+                      final parsedDate =
+                          DateTime.tryParse(dateController.text.trim()) ??
+                              DateTime.now();
+                      await _onlineRepo.recordTransaction(
+                        StockTransactionModel(
+                          id: '',
+                          inventoryId: selectedOnlineItem!.id,
+                          workshopId: _workshopId!,
+                          transactionType: txType,
+                          quantity: qty,
+                          transactionDate: parsedDate,
+                          notes: notesController.text.trim().isEmpty
+                              ? null
+                              : notesController.text.trim(),
+                        ),
                       );
-                    } else {
-                      await _repo.stockOut(
-                        inventoryId: selectedItem!.id!,
-                        ownerId: widget.owner.id!,
-                        quantity: qty,
-                        date: dateController.text.trim(),
-                        notes: notesController.text.trim().isEmpty
-                            ? null
-                            : notesController.text.trim(),
-                      );
-                    }
-
-                    // Check for low stock
-                    if (type != "IN") {
-                      final updatedItem = await _repo.getById(
-                        selectedItem!.id!,
-                        widget.owner.id!,
-                      );
-                      if (updatedItem != null &&
-                          updatedItem.stock <= updatedItem.minimumStock) {
+                      final remainingStock = type == "IN"
+                          ? selectedOnlineItem!.stock + qty
+                          : selectedOnlineItem!.stock - qty;
+                      if (type != "IN" &&
+                          remainingStock <= selectedOnlineItem!.minimumStock) {
                         await NotificationService().showNotification(
-                          updatedItem.id!,
+                          selectedOnlineItem!.id.hashCode.abs(),
                           "Stok Menipis!",
-                          "Stok ${updatedItem.itemName} tinggal ${updatedItem.stock} (Min: ${updatedItem.minimumStock}).",
+                          "Stok ${selectedOnlineItem!.itemName} tinggal $remainingStock (Min: ${selectedOnlineItem!.minimumStock}).",
                         );
+                      }
+                    } else {
+                      if (type == "IN") {
+                        await _repo.stockIn(
+                          inventoryId: selectedItem!.id!,
+                          ownerId: widget.owner.id!,
+                          quantity: qty,
+                          date: dateController.text.trim(),
+                          notes: notesController.text.trim().isEmpty
+                              ? null
+                              : notesController.text.trim(),
+                        );
+                      } else {
+                        await _repo.stockOut(
+                          inventoryId: selectedItem!.id!,
+                          ownerId: widget.owner.id!,
+                          quantity: qty,
+                          date: dateController.text.trim(),
+                          notes: notesController.text.trim().isEmpty
+                              ? null
+                              : notesController.text.trim(),
+                        );
+                      }
+
+                      if (type != "IN") {
+                        final updatedItem = await _repo.getById(
+                          selectedItem!.id!,
+                          widget.owner.id!,
+                        );
+                        if (updatedItem != null &&
+                            updatedItem.stock <= updatedItem.minimumStock) {
+                          await NotificationService().showNotification(
+                            updatedItem.id!,
+                            "Stok Menipis!",
+                            "Stok ${updatedItem.itemName} tinggal ${updatedItem.stock} (Min: ${updatedItem.minimumStock}).",
+                          );
+                        }
                       }
                     }
 
@@ -259,6 +431,10 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isEmpty = _isOnlineMode
+        ? _onlineTransactions.isEmpty
+        : _transactions.isEmpty;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text("Riwayat Transaksi Stok"),
@@ -298,67 +474,146 @@ class _StockTransactionsScreenState extends State<StockTransactionsScreen> {
             Expanded(
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator())
-                  : _transactions.isEmpty
-                  ? const Center(child: Text("Belum ada transaksi stok."))
-                  : ListView.builder(
-                      itemCount: _transactions.length,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      itemBuilder: (context, index) {
-                        final tx = _transactions[index];
-                        final item = _getItemById(tx.inventoryId);
-                        final isIn = tx.transactionType == "IN";
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          child: ListTile(
-                            leading: CircleAvatar(
-                              backgroundColor: isIn
-                                  ? Colors.green.shade100
-                                  : Colors.red.shade100,
-                              child: Icon(
-                                isIn
-                                    ? Icons.arrow_downward
-                                    : Icons.arrow_upward,
-                                color: isIn ? Colors.green : Colors.red,
+                  : isEmpty
+                      ? const Center(child: Text("Belum ada transaksi stok."))
+                      : _isOnlineMode
+                          ? ListView.builder(
+                              itemCount: _onlineTransactions.length,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
                               ),
-                            ),
-                            title: Text(
-                              "${item?.itemName ?? "Barang Tidak Dikenal"} - ${isIn ? "Masuk" : "Keluar"}",
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            subtitle: Text(
-                              "Tanggal: ${tx.transactionDate}\nJumlah: ${Formatters.formatNumber(tx.quantity)}\nCatatan: ${tx.notes ?? "Tidak ada"}",
-                            ),
-                            isThreeLine: true,
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  isIn
-                                      ? "+${Formatters.formatNumber(tx.quantity)}"
-                                      : "-${Formatters.formatNumber(tx.quantity)}",
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                    color: isIn ? Colors.green : Colors.red,
+                              itemBuilder: (context, index) {
+                                final tx = _onlineTransactions[index];
+                                final item = _getOnlineItemById(tx.inventoryId);
+                                final isIn = tx.transactionType ==
+                                    StockTransactionType.inFlow;
+                                final txDate = (tx.transactionDate ??
+                                        tx.createdAt ??
+                                        DateTime.now())
+                                    .toIso8601String()
+                                    .split('T')
+                                    .first;
+                                return Card(
+                                  margin: const EdgeInsets.only(bottom: 12),
+                                  child: ListTile(
+                                    leading: CircleAvatar(
+                                      backgroundColor: isIn
+                                          ? Colors.green.shade100
+                                          : Colors.red.shade100,
+                                      child: Icon(
+                                        isIn
+                                            ? Icons.arrow_downward
+                                            : Icons.arrow_upward,
+                                        color: isIn ? Colors.green : Colors.red,
+                                      ),
+                                    ),
+                                    title: Text(
+                                      "${item?.itemName ?? "Barang Tidak Dikenal"} - ${isIn ? "Masuk" : "Keluar"}",
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      "Tanggal: $txDate\nJumlah: ${Formatters.formatNumber(tx.quantity)}\nCatatan: ${tx.notes ?? "Tidak ada"}",
+                                    ),
+                                    isThreeLine: true,
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          isIn
+                                              ? "+${Formatters.formatNumber(tx.quantity)}"
+                                              : "-${Formatters.formatNumber(tx.quantity)}",
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 16,
+                                            color: isIn
+                                                ? Colors.green
+                                                : Colors.red,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        IconButton(
+                                          icon: const Icon(
+                                            Icons.delete,
+                                            size: 20,
+                                          ),
+                                          color: Colors.red,
+                                          onPressed: () =>
+                                              _deleteOnlineTransaction(tx),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                IconButton(
-                                  icon: const Icon(Icons.delete, size: 20),
-                                  color: Colors.red,
-                                  onPressed: () => _deleteTransaction(tx),
-                                ),
-                              ],
+                                );
+                              },
+                            )
+                          : ListView.builder(
+                              itemCount: _transactions.length,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              itemBuilder: (context, index) {
+                                final tx = _transactions[index];
+                                final item = _getItemById(tx.inventoryId);
+                                final isIn = tx.transactionType == "IN";
+                                return Card(
+                                  margin: const EdgeInsets.only(bottom: 12),
+                                  child: ListTile(
+                                    leading: CircleAvatar(
+                                      backgroundColor: isIn
+                                          ? Colors.green.shade100
+                                          : Colors.red.shade100,
+                                      child: Icon(
+                                        isIn
+                                            ? Icons.arrow_downward
+                                            : Icons.arrow_upward,
+                                        color: isIn ? Colors.green : Colors.red,
+                                      ),
+                                    ),
+                                    title: Text(
+                                      "${item?.itemName ?? "Barang Tidak Dikenal"} - ${isIn ? "Masuk" : "Keluar"}",
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      "Tanggal: ${tx.transactionDate}\nJumlah: ${Formatters.formatNumber(tx.quantity)}\nCatatan: ${tx.notes ?? "Tidak ada"}",
+                                    ),
+                                    isThreeLine: true,
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          isIn
+                                              ? "+${Formatters.formatNumber(tx.quantity)}"
+                                              : "-${Formatters.formatNumber(tx.quantity)}",
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 16,
+                                            color: isIn
+                                                ? Colors.green
+                                                : Colors.red,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        IconButton(
+                                          icon: const Icon(
+                                            Icons.delete,
+                                            size: 20,
+                                          ),
+                                          color: Colors.red,
+                                          onPressed: () =>
+                                              _deleteTransaction(tx),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
-                          ),
-                        );
-                      },
-                    ),
             ),
             Container(
               padding: const EdgeInsets.fromLTRB(16.0, 8.0, 16.0, 16.0),

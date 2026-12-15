@@ -157,7 +157,7 @@ void main() {
       );
 
       final version = await db.getVersion();
-      expect(version, 12);
+      expect(version, greaterThanOrEqualTo(12));
     },
   );
 
@@ -201,7 +201,7 @@ void main() {
 
       final db = await DatabaseHelper.instance.database;
       final version = await db.getVersion();
-      expect(version, 12);
+      expect(version, greaterThanOrEqualTo(12));
 
       // Kolom tidak ganda: tepat satu entri per nama di PRAGMA table_info.
       final userCols = (await db.rawQuery('PRAGMA table_info(users)'))
@@ -210,10 +210,10 @@ void main() {
       expect(userCols.where((c) => c == 'failed_attempts'), hasLength(1));
       expect(userCols.where((c) => c == 'last_failed_at'), hasLength(1));
 
-      // Buka-tutup-buka lagi: versi sudah 12, tidak ada upgrade, tidak error.
+      // Buka-tutup-buka lagi: versi tetap >= 12, tidak ada upgrade, tidak error.
       await DatabaseHelper.instance.closeDatabase();
       final db2 = await DatabaseHelper.instance.database;
-      expect(await db2.getVersion(), 12);
+      expect(await db2.getVersion(), greaterThanOrEqualTo(12));
       final users = await db2.query('users');
       expect(users.first['email'], 'lama@example.com');
     },

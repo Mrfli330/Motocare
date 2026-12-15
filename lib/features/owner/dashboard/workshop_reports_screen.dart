@@ -7,6 +7,7 @@ import 'package:motocare/data/models/inventory_item_model.dart';
 import 'package:motocare/data/models/stock_transaction_model.dart';
 import 'package:motocare/data/models/user_model.dart';
 import 'package:motocare/data/repositories/inventory_repository.dart';
+import 'package:motocare/features/owner/owner_inventory_adapter.dart';
 import 'package:motocare/features/owner/dashboard/workshop_pdf_preview_screen.dart';
 import 'package:motocare/features/owner/dashboard/workshop_word_preview_screen.dart';
 import 'package:motocare/features/owner/dashboard/workshop_excel_preview_screen.dart';
@@ -71,8 +72,32 @@ class _WorkshopReportsScreenState extends State<WorkshopReportsScreen> {
       _loadError = null;
     });
     try {
-      final items = await _repo.getAll(widget.owner.id!);
-      final transactions = await _repo.getTransactions(widget.owner.id!);
+      final onlineBundle = await OwnerInventoryAdapter.loadOnlineBundle(
+        fallbackOwnerId: widget.owner.id ?? 0,
+      );
+      if (onlineBundle != null) {
+        if (!mounted) return;
+        setState(() {
+          _items = onlineBundle.mappedItems;
+          _transactions = onlineBundle.mappedTransactions;
+          _isLoading = false;
+        });
+        return;
+      }
+
+      final ownerId = widget.owner.id;
+      if (ownerId == null) {
+        if (!mounted) return;
+        setState(() {
+          _items = [];
+          _transactions = [];
+          _isLoading = false;
+        });
+        return;
+      }
+
+      final items = await _repo.getAll(ownerId);
+      final transactions = await _repo.getTransactions(ownerId);
       if (!mounted) return;
       setState(() {
         _items = items;

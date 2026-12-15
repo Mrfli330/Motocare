@@ -8,7 +8,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 class MessageRepository {
   final SupabaseClient? _clientOverride;
 
-  MessageRepository({this._clientOverride});
+  MessageRepository({SupabaseClient? clientOverride})
+      : _clientOverride = clientOverride;
 
   SupabaseClient? get _client =>
       _clientOverride ?? SupabaseService.instance?.client;

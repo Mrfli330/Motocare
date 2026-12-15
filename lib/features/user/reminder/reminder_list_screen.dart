@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:motocare/services/notification_service.dart';
 import 'package:motocare/data/models/user_model.dart';
 import 'package:motocare/data/models/reminder_model.dart';
+import 'package:motocare/data/repositories/maintenance_repository.dart';
 import 'package:motocare/data/repositories/reminder_repository.dart';
 import 'package:motocare/logic/reminder_calculator.dart';
 import 'package:motocare/utils/formatters.dart';
@@ -17,7 +18,9 @@ class ReminderListScreen extends StatefulWidget {
 
 class _ReminderListScreenState extends State<ReminderListScreen> {
   final ReminderRepository _repo = ReminderRepository.instance;
+  final MaintenanceRepository _maintenanceRepo = MaintenanceRepository();
   List<ReminderModel> _reminders = [];
+  int? _currentOdometer;
   String _selectedFilter = 'all';
   bool _isLoading = true;
 
@@ -30,18 +33,37 @@ class _ReminderListScreenState extends State<ReminderListScreen> {
   Future<void> _loadReminders() async {
     setState(() => _isLoading = true);
     try {
-      final reminders = await _repo.getAllReminders(widget.user.id!);
+      final userId = widget.user.id;
+      if (userId == null) {
+        if (!mounted) return;
+        setState(() {
+          _reminders = [];
+          _isLoading = false;
+        });
+        return;
+      }
+      final lastOdo = await _maintenanceRepo.getLastWithOdometer(userId);
+      final rawReminders = await _repo.getAllReminders(userId);
+      final currentOdo = lastOdo?.odometer;
+      final reminders = rawReminders.map((r) {
+        final status = ReminderCalculator.calculateStatus(
+          r,
+          currentOdometer: currentOdo,
+        );
+        return status == r.status ? r : r.copyWith(status: status);
+      }).toList();
+      if (!mounted) return;
       setState(() {
+        _currentOdometer = currentOdo;
         _reminders = reminders;
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text("Gagal memuat pengingat: $e")));
-      }
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text("Gagal memuat pengingat: $e")));
     }
   }
 
@@ -51,7 +73,14 @@ class _ReminderListScreenState extends State<ReminderListScreen> {
     // Status keys in ReminderCalculator: 'Hari Ini', 'Terlewat', 'Akan Datang', 'Selesai'
     // UI filter keys: 'today', 'overdue', 'upcoming', 'completed', 'urgent'
     if (_selectedFilter == 'urgent') {
-      return _reminders.where((r) => ReminderCalculator.isUrgent(r)).toList();
+      return _reminders
+          .where(
+            (r) => ReminderCalculator.isUrgent(
+              r,
+              currentOdometer: _currentOdometer,
+            ),
+          )
+          .toList();
     }
 
     String statusLabel;
@@ -141,7 +170,7 @@ class _ReminderListScreenState extends State<ReminderListScreen> {
     try {
       await _repo.deleteReminder(reminder.id!, widget.user.id!);
       await NotificationService().cancelNotification(reminder.id!);
-      _loadReminders();
+      await _loadReminders();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text("Pengingat berhasil dihapus!")),
@@ -149,6 +178,7 @@ class _ReminderListScreenState extends State<ReminderListScreen> {
       }
     } catch (e) {
       if (mounted) {
+        setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text("Gagal menghapus pengingat: $e")),
         );
@@ -196,7 +226,10 @@ class _ReminderListScreenState extends State<ReminderListScreen> {
   @override
   Widget build(BuildContext context) {
     final filtered = _getFilteredReminders();
-    final urgentCount = ReminderCalculator.countUrgent(_reminders);
+    final urgentCount = ReminderCalculator.countUrgent(
+      _reminders,
+      currentOdometer: _currentOdometer,
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -256,7 +289,10 @@ class _ReminderListScreenState extends State<ReminderListScreen> {
               itemCount: filtered.length,
               itemBuilder: (context, index) {
                 final reminder = filtered[index];
-                final isUrgent = ReminderCalculator.isUrgent(reminder);
+                final isUrgent = ReminderCalculator.isUrgent(
+                  reminder,
+                  currentOdometer: _currentOdometer,
+                );
                 return Card(
                   margin: const EdgeInsets.only(bottom: 12),
                   elevation: isUrgent ? 4 : 2,
@@ -331,15 +367,26 @@ class _ReminderListScreenState extends State<ReminderListScreen> {
                               color: Colors.green,
                             ),
                             onPressed: () async {
-                              await _repo.updateStatus(
-                                reminder.id!,
-                                widget.user.id!,
-                                'Selesai',
-                              );
-                              await NotificationService().cancelNotification(
-                                reminder.id!,
-                              );
-                              _loadReminders();
+                              try {
+                                await _repo.updateStatus(
+                                  reminder.id!,
+                                  widget.user.id!,
+                                  'Selesai',
+                                );
+                                await NotificationService().cancelNotification(
+                                  reminder.id!,
+                                );
+                                await _loadReminders();
+                              } catch (e) {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      "Gagal memperbarui pengingat: $e",
+                                    ),
+                                  ),
+                                );
+                              }
                             },
                             tooltip: "Tandai Selesai",
                           ),

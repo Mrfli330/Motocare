@@ -26,7 +26,9 @@ void main() {
     expect(find.text('Kendaraan'), findsOneWidget);
     expect(find.text('Judul Kerusakan'), findsOneWidget);
     expect(find.text('Deskripsi'), findsOneWidget);
-    expect(find.text('Tambah Foto'), findsOneWidget);
+    expect(find.text('Foto Kondisi Motor (Opsional)'), findsOneWidget);
+    expect(find.text('Kamera'), findsOneWidget);
+    expect(find.text('Galeri'), findsOneWidget);
     expect(find.text('Kirim Laporan'), findsOneWidget);
   });
 

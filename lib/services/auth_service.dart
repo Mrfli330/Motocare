@@ -14,6 +14,14 @@ import "package:motocare/services/device_auth_service.dart";
 /// Status hasil login untuk membedakan email belum terdaftar vs password salah.
 enum LoginResultStatus { success, emailNotRegistered, wrongPassword }
 
+String _bcryptHashCost10(String value) =>
+    BCrypt.hashpw(value, BCrypt.gensalt(logRounds: 10));
+
+String _bcryptHashCost4(String value) =>
+    BCrypt.hashpw(value, BCrypt.gensalt(logRounds: 4));
+
+bool _bcryptCheck((String, String) args) => BCrypt.checkpw(args.$1, args.$2);
+
 /// Hasil terperinci dari percobaan login.
 class LoginResult {
   final LoginResultStatus status;
@@ -66,19 +74,18 @@ class AuthService {
     return digest.toString();
   }
 
-  /// Hash password dengan bcrypt (salt unik tertanam dalam output hash).
-  /// Cost factor 10 (standar, ~100ms per hash di CPU modern).
-  String _hashPasswordBcrypt(String password) {
-    return BCrypt.hashpw(password, BCrypt.gensalt(logRounds: 10));
+  /// Hash password dengan bcrypt di background isolate agar UI thread tidak freeze.
+  Future<String> _hashPasswordBcrypt(String password) {
+    return compute(_bcryptHashCost10, password);
   }
 
   /// Verifikasi password terhadap hash yang tersimpan.
   /// Mendukung dua format:
-  ///   - bcrypt: hash diawali `$2b$` atau `$2a$` (salt tertanam).
+  ///   - bcrypt: hash diawali `$2b$` atau `$2a$` (salt tertanam, dijalankan di isolate).
   ///   - Legacy SHA-256: hash hex 64 karakter (tanpa salt).
-  bool _verifyPassword(String password, String storedHash) {
+  Future<bool> _verifyPassword(String password, String storedHash) async {
     if (storedHash.startsWith(r'$2b$') || storedHash.startsWith(r'$2a$')) {
-      return BCrypt.checkpw(password, storedHash);
+      return compute(_bcryptCheck, (password, storedHash));
     }
     // Legacy SHA-256 (tanpa salt) — verifikasi untuk mendukung akun lama.
     return _legacySha256Hash(password) == storedHash;
@@ -89,7 +96,7 @@ class AuthService {
   /// Tidak ada perubahan data selain hash password — semua field lain utuh.
   Future<void> _upgradePasswordToBcrypt(int userId, String password) async {
     final db = await DatabaseHelper.instance.database;
-    final newBcryptHash = _hashPasswordBcrypt(password);
+    final newBcryptHash = await _hashPasswordBcrypt(password);
     await db.update(
       "users",
       {"password_hash": newBcryptHash},
@@ -110,23 +117,18 @@ class AuthService {
   /// spasi di tepi dihapus dan huruf besar/kecil disamakan.
   String _normalizeEmail(String email) => email.trim().toLowerCase();
 
-  /// Hash recovery code dengan bcrypt untuk disimpan di SQLite.
-  /// Recovery code tidak pernah disimpan dalam bentuk asli (plaintext).
-  ///
-  /// Cost 10 untuk password; untuk recovery code pendek 8 karakter kita
-  /// pakai cost 4 agar hashing tetap cepat namun tetap aman (salt unik
-  /// tertanam dalam hash bcrypt).
-  String _hashRecoveryCode(String code) {
-    return BCrypt.hashpw(code, BCrypt.gensalt(logRounds: 4));
+  /// Hash recovery code dengan bcrypt (cost 4) di background isolate.
+  Future<String> _hashRecoveryCode(String code) {
+    return compute(_bcryptHashCost4, code);
   }
 
   /// Verifikasi recovery code input terhadap hash bcrypt yang tersimpan.
   /// Mendukung migrasi: jika hash lama masih plaintext 8-karakter (akun
   /// yang dibuat sebelum migrasi v11), bandingkan langsung dengan
-  /// normalisasi. Jika hash bcrypt ($2...), verifikasi dengan BCrypt.checkpw.
-  bool _verifyRecoveryCodeHash(String input, String stored) {
+  /// normalisasi. Jika hash bcrypt ($2...), verifikasi dengan BCrypt.checkpw di isolate.
+  Future<bool> _verifyRecoveryCodeHash(String input, String stored) async {
     if (stored.startsWith(r'$2b$') || stored.startsWith(r'$2a$')) {
-      return BCrypt.checkpw(input, stored);
+      return compute(_bcryptCheck, (input, stored));
     }
     // Legacy: plaintext recovery code (sebelum migrasi v11).
     // Normalisasi kedua sisi dan bandingkan.
@@ -168,9 +170,9 @@ class AuthService {
       );
     }
 
-    final hashedPassword = _hashPasswordBcrypt(password);
+    final hashedPassword = await _hashPasswordBcrypt(password);
     final recoveryCode = _generateRecoveryCode();
-    final hashedRecoveryCode = _hashRecoveryCode(recoveryCode);
+    final hashedRecoveryCode = await _hashRecoveryCode(recoveryCode);
     final now = DateTime.now().toIso8601String();
 
     // Di DB hanya simpan HASH recovery code, bukan kode asli.
@@ -221,7 +223,7 @@ class AuthService {
     final row = results.first;
     final storedHash = row["password_hash"] as String;
 
-    if (!_verifyPassword(password, storedHash)) {
+    if (!await _verifyPassword(password, storedHash)) {
       return LoginResult.wrongPassword();
     }
 
@@ -245,9 +247,10 @@ class AuthService {
 
     if (!hasStoredCode) {
       final plaintext = _generateRecoveryCode();
+      final hashedCode = await _hashRecoveryCode(plaintext);
       await db.update(
         "users",
-        {"recovery_code": _hashRecoveryCode(plaintext)},
+        {"recovery_code": hashedCode},
         where: "id = ?",
         whereArgs: [userId],
       );
@@ -335,7 +338,7 @@ class AuthService {
     final storedCode = user["recovery_code"] as String?;
     if (storedCode == null || storedCode.isEmpty) return false;
 
-    final valid = _verifyRecoveryCodeHash(normalizedCode, storedCode);
+    final valid = await _verifyRecoveryCodeHash(normalizedCode, storedCode);
     if (!valid) {
       await db.update(
         "users",
@@ -442,9 +445,9 @@ class AuthService {
       throw Exception("Autentikasi perangkat gagal. Password tidak diubah.");
     }
 
-    final newHashedPassword = _hashPasswordBcrypt(newPassword);
+    final newHashedPassword = await _hashPasswordBcrypt(newPassword);
     final newDeviceCode = _generateRecoveryCode();
-    final newDeviceCodeHash = _hashRecoveryCodeCost10(newDeviceCode);
+    final newDeviceCodeHash = await _hashRecoveryCodeCost10(newDeviceCode);
 
     await db.transaction((txn) async {
       final userCount = await txn.update(
@@ -501,9 +504,9 @@ class AuthService {
       );
     }
 
-    final newHashedPassword = _hashPasswordBcrypt(newPassword);
+    final newHashedPassword = await _hashPasswordBcrypt(newPassword);
     final newRecoveryCode = _generateRecoveryCode();
-    final newRecoveryCodeHash = _hashRecoveryCode(newRecoveryCode);
+    final newRecoveryCodeHash = await _hashRecoveryCode(newRecoveryCode);
 
     // Transaksi atomik: password + rotasi recovery code dalam satu commit,
     // agar tidak ada state separuh yang membuat data tidak konsisten.
@@ -545,9 +548,10 @@ class AuthService {
     }
 
     final newCode = _generateRecoveryCode();
+    final newCodeHash = await _hashRecoveryCode(newCode);
     await db.update(
       "users",
-      {"recovery_code": _hashRecoveryCode(newCode)},
+      {"recovery_code": newCodeHash},
       where: "id = ?",
       whereArgs: [userId],
     );
@@ -556,14 +560,14 @@ class AuthService {
 
   // --- PER-DEVICE RECOVERY CODE (Stage 3) ---
 
-  /// Hash recovery code perangkat dengan bcrypt (cost 10).
-  String _hashRecoveryCodeCost10(String code) {
-    return BCrypt.hashpw(code, BCrypt.gensalt(logRounds: 10));
+  /// Hash recovery code perangkat dengan bcrypt (cost 10) di background isolate.
+  Future<String> _hashRecoveryCodeCost10(String code) {
+    return compute(_bcryptHashCost10, code);
   }
 
-  /// Verifikasi recovery code perangkat terhadap hash bcrypt cost 10.
-  bool _verifyDeviceRecoveryCode(String input, String storedHash) {
-    return BCrypt.checkpw(input, storedHash);
+  /// Verifikasi recovery code perangkat terhadap hash bcrypt cost 10 di isolate.
+  Future<bool> _verifyDeviceRecoveryCode(String input, String storedHash) {
+    return compute(_bcryptCheck, (input, storedHash));
   }
 
   /// Membuat recovery code untuk perangkat yang sudah terdaftar.
@@ -587,9 +591,10 @@ class AuthService {
     }
 
     final newCode = _generateRecoveryCode();
+    final newCodeHash = await _hashRecoveryCodeCost10(newCode);
     await db.update(
       "user_devices",
-      {"recovery_code_hash": _hashRecoveryCodeCost10(newCode)},
+      {"recovery_code_hash": newCodeHash},
       where: "user_id = ? AND keystore_alias = ?",
       whereArgs: [userId, alias],
     );
@@ -638,7 +643,7 @@ class AuthService {
     }
 
     final storedHash = device["recovery_code_hash"] as String;
-    final valid = _verifyDeviceRecoveryCode(normalizedCode, storedHash);
+    final valid = await _verifyDeviceRecoveryCode(normalizedCode, storedHash);
 
     if (!valid) {
       await db.update(
@@ -677,9 +682,10 @@ class AuthService {
     if (row.isEmpty) throw Exception("Perangkat tidak terdaftar.");
 
     final newCode = _generateRecoveryCode();
+    final newCodeHash = await _hashRecoveryCodeCost10(newCode);
     await db.update(
       "user_devices",
-      {"recovery_code_hash": _hashRecoveryCodeCost10(newCode)},
+      {"recovery_code_hash": newCodeHash},
       where: "user_id = ? AND keystore_alias = ?",
       whereArgs: [userId, alias],
     );
@@ -718,14 +724,15 @@ class AuthService {
     if (row.isEmpty) throw Exception("User tidak ditemukan.");
 
     final storedHash = row.first["password_hash"] as String;
-    if (!_verifyPassword(password, storedHash)) {
+    if (!await _verifyPassword(password, storedHash)) {
       throw Exception("Password saat ini salah. Coba lagi.");
     }
 
     final newCode = _generateRecoveryCode();
+    final newCodeHash = await _hashRecoveryCode(newCode);
     await db.update(
       "users",
-      {"recovery_code": _hashRecoveryCode(newCode)},
+      {"recovery_code": newCodeHash},
       where: "id = ?",
       whereArgs: [userId],
     );
@@ -754,13 +761,14 @@ class AuthService {
     if (row.isEmpty) throw Exception("User tidak ditemukan.");
 
     final storedHash = row.first["password_hash"] as String;
-    if (!_verifyPassword(currentPassword, storedHash)) {
+    if (!await _verifyPassword(currentPassword, storedHash)) {
       throw Exception("Password saat ini salah. Coba lagi.");
     }
 
+    final newHash = await _hashPasswordBcrypt(newPassword);
     await db.update(
       "users",
-      {"password_hash": _hashPasswordBcrypt(newPassword)},
+      {"password_hash": newHash},
       where: "id = ?",
       whereArgs: [userId],
     );
@@ -819,12 +827,14 @@ class AuthService {
       );
       if (existing.isNotEmpty) return;
       final now = DateTime.now().toIso8601String();
+      final pwdHash = await _hashPasswordBcrypt(password);
+      final recHash = await _hashRecoveryCode(_generateRecoveryCode());
       // Hanya HASH recovery code yang disimpan; plaintext tidak pernah ke DB.
       await db.insert("users", {
         "full_name": fullName,
         "email": email,
-        "password_hash": _hashPasswordBcrypt(password),
-        "recovery_code": _hashRecoveryCode(_generateRecoveryCode()),
+        "password_hash": pwdHash,
+        "recovery_code": recHash,
         "roles": role,
         "created_at": now,
       });

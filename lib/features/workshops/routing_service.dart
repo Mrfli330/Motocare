@@ -73,6 +73,48 @@ String buildRoutingUrl({
       '$startCoordinate;$endCoordinate?overview=false';
 }
 
+/// Bangun URI `geo:` untuk navigasi native (Google Maps / OsmAnd / aplikasi peta)
+/// pada perangkat mobile dengan fallback label bengkel.
+Uri buildGeoNavigationUri(double lat, double lng, {String? label}) {
+  _validateCoordinate(lat, lng);
+
+  final trimmedLabel = label?.trim() ?? '';
+  final q = trimmedLabel.isNotEmpty ? '$lat,$lng($trimmedLabel)' : '$lat,$lng';
+
+  return Uri(
+    scheme: 'geo',
+    path: '$lat,$lng',
+    queryParameters: {'q': q},
+  );
+}
+
+/// Bangun URL halaman arah visual OpenStreetMap untuk dibuka di browser/aplikasi peta.
+///
+/// Berbeda dengan endpoint JSON OSRM, parameter `route` pada halaman web
+/// OpenStreetMap `/directions` memakai urutan `latitude,longitude;latitude,longitude`.
+String buildOsmDirectionsUrl({
+  required double? startLat,
+  required double? startLng,
+  required double endLat,
+  required double endLng,
+}) {
+  _validateCoordinate(endLat, endLng);
+
+  final hasStart = startLat != null && startLng != null;
+  if (!hasStart) {
+    return buildOsmPointUrl(endLat, endLng);
+  }
+
+  _validateCoordinate(startLat, startLng);
+
+  final startCoord =
+      '${_formatCoordinate(startLat)},${_formatCoordinate(startLng)}';
+  final endCoord = '${_formatCoordinate(endLat)},${_formatCoordinate(endLng)}';
+
+  return '${OsmRoutingConfig.osmBase}/directions'
+      '?engine=fossgis_osrm_car&route=$startCoord;$endCoord';
+}
+
 /// Bangun URL OpenStreetMap untuk melihat titik tujuan saja.
 ///
 /// Parameter mlat dan mlon memang menggunakan:
